@@ -4,7 +4,7 @@
 
 两层测试都跑在 mock upstream（`tests/mock/`）上，不依赖真实供应商：mock 会回显收到的路径和 header，`/fail` 固定返回 500，因此结果可重复、不消耗 provider 配额。
 
-> 本文的脚本和命令默认针对**本地 compose**（`http://127.0.0.1:9080`），会改写 upstream 指向 mock，不要对线上实例执行 `apply.sh`、`smoke.sh` 或 `load.sh`。线上（`https://apisix-sg.starbugs.net`）只适合手工发单个只读请求验证，例如 `/alchemy/` 的 `eth_blockNumber`。
+> 本文的脚本和命令默认针对**本地 compose**（`http://127.0.0.1:9080`），会改写 upstream 指向 mock，不要对线上实例执行 `apply.sh`、`smoke.sh` 或 `load.sh`。线上（`https://apisix-sg.starbugs.net`）只适合手工发单个只读请求验证，见第 7 节。
 
 ## 1. 前置条件
 
@@ -247,7 +247,57 @@ REQUESTS=5000 CONCURRENCY=50 OUT=reports/load-test.txt tests/load.sh
 docker compose exec apisix grep '<request-id>' /var/log/apisix/access.log
 ```
 
-## 7. 相关文件
+## 7. 线上只读验证
+
+前面所有脚本和手动复现步骤都跑在本地 mock 上。线上实例（`https://apisix-sg.starbugs.net`）只暴露网关，验证时只发**单个只读请求**：不要对线上执行 `apply.sh` / `smoke.sh` / `load.sh`，不要打 `/fail/*`（mock 专属路径），也不要在线上跑 `ab` 或批量循环。
+
+```bash
+GW=https://apisix-sg.starbugs.net
+CID='x-onekey-client-id: verify'
+```
+
+### 7.1 连通性与凭据注入
+
+每家 provider 发一个只读请求，确认网关能拿到上游 200、且客户端不传 Key：
+
+```bash
+# Zerion：验证 Basic Auth 注入与 /zerion 前缀剥离（注意尾斜杠）
+curl -s -o /dev/null -w '%{http_code}\n' -H "$CID" "$GW/zerion/v1/chains/"
+
+# CoinGecko：验证 header 注入与 /api/v3 前缀改写，返回 {"gecko_says":"(V3) To the Moon!"}
+curl -s -H "$CID" "$GW/coingecko/ping"
+
+# Alchemy：验证 URL 路径拼接 Key，返回十六进制块高
+curl -s -H "$CID" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
+  "$GW/alchemy/" | jq -r '.result'
+```
+
+预期：`/zerion/v1/chains/` 返回 `200`；`/coingecko/ping` 返回 `gecko_says`；`/alchemy/` 返回 `0x…` 块高。任一返回 `503` + `credential_missing` 说明线上 `.env` 缺对应 Key。
+
+### 7.2 响应头、请求 ID 与限流头
+
+```bash
+curl -s -D - -o /dev/null -H "$CID" "$GW/zerion/v1/chains/" \
+  | grep -iE 'x-onekey-request-id|x-ratelimit'
+```
+
+预期看到 `x-onekey-request-id: <uuid>`（可用来在线上日志里定位该请求），以及 `X-RateLimit-Limit` / `X-RateLimit-Remaining` / `X-RateLimit-Reset`。不带 `x-onekey-client-id` 时，限流只按 `$remote_addr` 计（120/min）。
+
+未知前缀应返回 `404`（APISIX 的 `Route Not Found`），可确认公共前缀匹配：
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "$GW/not-a-provider/x"
+```
+
+### 7.3 注意事项
+
+- 每个请求都会真实打到 provider，消耗配额（CoinGecko free tier 每月 10k）；验证时保持单次、少量。
+- 同一出口 IP 的 `120/min` 配额是共享的，短时间反复验证可能看到 `429 + rate_limited`，等 60 秒窗口过去再试。
+- 线上没有可切换的 mock 上游，**无法**复现第 2.1 / 4.3 节的熔断打开与恢复（需要 `/fail` 和可控 200），也无法复现 3.2 的 Redis 降级（需要 `docker compose stop redis`）；这些只能在本地做。
+- 不要用线上地址做 `ab -n 5000` 之类的压测，也不要手工触发 5xx 去验熔断——线上真实上游失败会计入 `api-breaker`，影响正常流量。
+
+## 8. 相关文件
 
 ```text
 tests/smoke.sh                 功能与稳定性冒烟（42 项）
