@@ -202,16 +202,16 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 
 建议生产告警：5xx 比例 > 1% 持续 5 分钟；P95 > 2s；`apisix_upstream_status == 0` 持续 1 分钟；429 突增；Redis 不可用。
 
-另外 `provider-quality.json` 是第二套 Dashboard（10 个面板），对应 5.3 的主动探活指标。
+另外 `provider-quality.json` 是第二套 Dashboard（11 个面板，含 BTC 价格），对应 5.3 的主动探活指标。
 
 ### 5.3 供应商质量探活
 
-`apisix_*` 是被动指标：只有流量经过网关才有数据，也无法区分“provider 挂了”和“没人调用”。`provider-quality` 用独立探针每 30 秒主动请求三家 provider，补齐“没有流量时的质量判断”：
+`apisix_*` 是被动指标：只有流量经过网关才有数据，也无法区分“provider 挂了”和“没人调用”。`provider-quality` 用独立探针主动请求三家 provider（Zerion / Alchemy 每 30 秒，CoinGecko 每 5 分钟），补齐“没有流量时的质量判断”：
 
 | provider | 探测 | 质量信号 |
 | --- | --- | --- |
 | Zerion | `GET /v1/chains` + Basic Auth | 成功率、延迟、HTTP 状态 |
-| CoinGecko | `GET /api/v3/ping`（可选 demo key） | 成功率、延迟、HTTP 状态 |
+| CoinGecko | `GET /api/v3/simple/price?ids=bitcoin&vs_currencies=usd` + demo key | 成功率、延迟、HTTP 状态、BTC/USD 价格 |
 | Alchemy | `POST /v2/<key>`，`eth_getBlockByNumber` | 成功率、延迟、JSON-RPC error、块高与块年龄 |
 
 指标设计：
@@ -220,11 +220,12 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 - `provider_probe_duration_seconds`（gauge）与 `provider_probe_latency_seconds_bucket`（histogram）：既要“最近一次多慢”，也要 P50/P95 趋势。
 - `provider_probe_errors_total{reason}`：失败原因分类（`missing_api_key`、`timeout`、`auth_error`、`rate_limited`、`http_4xx`、`http_5xx`、`invalid_json`、`json_rpc_error` 等）。分类放在 exporter 内部，避免在 Prometheus 侧用状态码猜。
 - `provider_api_key_configured`：Key 是否配置，和“网络失败”区分开；缺 Key 时探测不会发出请求，避免把配置错误误判成 provider 故障。
+- `bitcoin_price_usd{provider,currency}`：CoinGecko BTC/USD 探测结果；成功探测过才有值，失败时保留最后一次价格，用 `provider_probe_last_success_timestamp_seconds` 判断新鲜度。
 - Ethereum：`ethereum_block_height`、`ethereum_block_timestamp_seconds`、`ethereum_block_age_seconds`、`ethereum_block_height_last_change_timestamp_seconds`。块高停滞判断用 `time() - ..._last_change_timestamp_seconds > 60`；探测失败时保留最后一次成功值，用块年龄/最后变化时间识别“陈旧数据”，而不是把块高清零。
 
 为什么不用现成 exporter：blackbox_exporter 只支持 HTTP GET 探活，无法 POST JSON-RPC，也不能解析 `result.number` 的 hex；json_exporter 能转 JSON，但 hex→int 和失败原因分类仍需额外脚本。标准库 exporter 单进程覆盖两类协议，按 provider 统一打标签，部署成本最低。
 
-取舍：主动探活会消耗 provider 配额（默认每 30 秒 3 个请求），生产要按配额调整间隔或只在关键时段探测；探测出口是 exporter 容器所在网络，与网关出口不一定是同一条链路，因此不能替代 `apisix_http_*` 和访问日志，二者互补。
+取舍：主动探活会消耗 provider 配额。CoinGecko 免费 Demo 层只有 10,000 次/月，30 秒一次约 86,400 次/月会超额，因此单独用 `COINGECKO_PROBE_INTERVAL_SECONDS=300`（约 8,640 次/月）；Zerion/Alchemy 额度足够，仍按 30 秒。生产要按各自配额调整间隔或只在关键时段探测；探测出口是 exporter 容器所在网络，与网关出口不一定是同一条链路，因此不能替代 `apisix_http_*` 和访问日志，二者互补。
 
 ## 6. 日志方案
 

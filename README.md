@@ -193,12 +193,12 @@ label 只放低基数字段（`provider`、`route`、`method`、`status`、`clie
 
 ### 供应商质量监控（provider-quality）
 
-`provider-quality` 是一个主动探活服务（`provider-quality/exporter.py`，仅用 Python 标准库），按固定间隔直接调用三家 provider，把“是否可用、延迟、HTTP 状态、响应是否合法、以太坊块高”转成 Prometheus 指标。它和网关指标的定位不同：`apisix_*` 只反映经过网关的流量，没流量时看不出 provider 是否退化；`provider_probe_*` 在没有业务请求时也能持续判断 provider 质量。
+`provider-quality` 是一个主动探活服务（`provider-quality/exporter.py`，仅用 Python 标准库），按固定间隔直接调用三家 provider，把“是否可用、延迟、HTTP 状态、响应是否合法、比特币价格、以太坊块高”转成 Prometheus 指标。它和网关指标的定位不同：`apisix_*` 只反映经过网关的流量，没流量时看不出 provider 是否退化；`provider_probe_*` 在没有业务请求时也能持续判断 provider 质量。
 
 | provider | 探测请求 | 认证 |
 | --- | --- | --- |
 | Zerion | `GET https://api.zerion.io/v1/chains` | `Authorization: Basic base64(<key>:)` |
-| CoinGecko | `GET https://api.coingecko.com/api/v3/ping` | 可选 `x-cg-demo-api-key`（`/ping` 是公开接口） |
+| CoinGecko | `GET /api/v3/simple/price?ids=bitcoin&vs_currencies=usd`（默认每 5 分钟） | `x-cg-demo-api-key` |
 | Alchemy | `POST /v2/<key>`，`eth_getBlockByNumber ["latest", false]` | Key 在 URL 路径里 |
 
 指标（Prometheus job = `provider-quality`）：
@@ -213,6 +213,7 @@ label 只放低基数字段（`provider`、`route`、`method`、`status`、`clie
 | `provider_probe_requests_total{provider,probe}` | 累计探测次数 |
 | `provider_probe_errors_total{provider,probe,reason}` | 按原因分类的失败次数：`missing_api_key`、`timeout`、`auth_error`、`rate_limited`、`http_4xx`、`http_5xx`、`invalid_json`、`json_rpc_error`、`missing_field`、`dns_error`、`tls_error`、`connect_error` 等 |
 | `provider_probe_last_success_timestamp_seconds` | 最近一次成功探测时间，用于判断探活是否停摆 |
+| `bitcoin_price_usd{provider,currency}` | CoinGecko 探测返回的 BTC/USD 最新价格；未成功探测过时不出现 |
 | `ethereum_block_height{network}` | Alchemy 返回的最新块高 |
 | `ethereum_block_timestamp_seconds{network}` | 最新块的出块时间 |
 | `ethereum_block_age_seconds{network}` | 最新块距离现在的秒数 |
@@ -233,6 +234,9 @@ histogram_quantile(0.95, sum by (le, provider)
 # 失败原因
 sum by (provider, reason) (increase(provider_probe_errors_total{job="provider-quality"}[15m]))
 
+# BTC/USD 最新价格（CoinGecko）
+bitcoin_price_usd{job="provider-quality",currency="usd"}
+
 # 块高超过 60 秒没有增长
 time() - ethereum_block_height_last_change_timestamp_seconds{job="provider-quality"} > 60
 
@@ -240,13 +244,16 @@ time() - ethereum_block_height_last_change_timestamp_seconds{job="provider-quali
 time() - provider_probe_last_success_timestamp_seconds{job="provider-quality"} > 60
 ```
 
-Grafana 会自动加载第二个 Dashboard “Provider Quality”（10 个面板：成功率、Key 配置、延迟 P50/P95、HTTP 状态、失败原因、响应合法性、块高、块年龄、探活新鲜度、成功率趋势），地址 http://localhost:3000/d/provider-quality。
+CoinGecko 探测刻意放慢到 **5 分钟一次**：免费 Demo Key 只有 10,000 次/月，30 秒一次约 86,400 次/月会直接超额；5 分钟约 8,640 次/月。Zerion 与 Alchemy 仍按 `PROBE_INTERVAL_SECONDS`（默认 30 秒）。CoinGecko 的免费层还要求标注归属、不含商业许可。
+
+Grafana 会自动加载第二个 Dashboard “Provider Quality”（11 个面板：成功率、Key 配置、延迟 P50/P95、HTTP 状态、失败原因、响应合法性、块高、块年龄、BTC 价格、探活新鲜度、成功率趋势），地址 http://localhost:3000/d/provider-quality。
 
 配置项（写在 `.env` 或 compose 环境变量）：
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `PROBE_INTERVAL_SECONDS` | 30 | 探测间隔 |
+| `PROBE_INTERVAL_SECONDS` | 30 | Zerion / Alchemy 探测间隔 |
+| `COINGECKO_PROBE_INTERVAL_SECONDS` | 300 | CoinGecko 探测间隔（避开免费额度） |
 | `PROBE_TIMEOUT_SECONDS` | 8 | 单次探测超时 |
 | `ZERION_API_KEY` / `COINGECKO_API_KEY` / `ALCHEMY_API_KEY` | 空 | 与网关共用；为空时对应 provider 记 `missing_api_key`，`provider_api_key_configured` 为 0 |
 | `ALCHEMY_NETWORK` | mainnet | 块高指标的 `network` label |
@@ -331,7 +338,8 @@ docker compose up -d --force-recreate apisix-init
 | `COINGECKO_API_KEY` | CoinGecko Demo Key，默认 header `x-cg-demo-api-key` |
 | `ALCHEMY_API_KEY` | Alchemy Key，拼进 `/v2/<key>` 路径 |
 | `ADMIN_KEY` | `apisix-init` 调 Admin API 用，默认与 `config.yaml` 中的 demo key 一致 |
-| `PROBE_INTERVAL_SECONDS` | provider-quality 探测间隔，默认 30 |
+| `PROBE_INTERVAL_SECONDS` | Zerion / Alchemy 探测间隔，默认 30 |
+| `COINGECKO_PROBE_INTERVAL_SECONDS` | CoinGecko 探测间隔，默认 300 |
 | `PROBE_TIMEOUT_SECONDS` | provider-quality 单次探测超时，默认 8 |
 
 CoinGecko Pro 版本：把 `apisix/init/services/coingecko-*.json` 里的 `coingecko_header` 改成 `x-cg-pro-api-key`，并把 upstream host 改成 `pro-api.coingecko.com`。

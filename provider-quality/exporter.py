@@ -21,6 +21,9 @@ Metrics:
   provider_probe_errors_total{provider,probe,reason}
   provider_probe_last_timestamp_seconds{...}
   provider_probe_last_success_timestamp_seconds{...}
+  provider_quality_probe_interval_seconds{provider}
+
+  bitcoin_price_usd{provider,currency}            latest BTC/USD from CoinGecko
 
   ethereum_block_height{network}
   ethereum_block_timestamp_seconds{network}
@@ -53,6 +56,9 @@ def _env(name, default=""):
 
 
 PROBE_INTERVAL = float(_env("PROBE_INTERVAL_SECONDS", "30"))
+# CoinGecko's free Demo plan is 10k calls/month; probing every 30s would burn
+# that in days, so it gets its own (longer) interval.
+COINGECKO_INTERVAL = float(_env("COINGECKO_PROBE_INTERVAL_SECONDS", "300"))
 PROBE_TIMEOUT = float(_env("PROBE_TIMEOUT_SECONDS", "8"))
 LISTEN_ADDR = _env("PROVIDER_QUALITY_LISTEN_ADDR", "0.0.0.0:9402")
 
@@ -61,7 +67,8 @@ ZERION_PATH = _env("ZERION_PROBE_PATH", "/v1/chains")
 ZERION_KEY = _env("ZERION_API_KEY")
 
 COINGECKO_BASE = _env("COINGECKO_BASE_URL", "https://api.coingecko.com").rstrip("/")
-COINGECKO_PATH = _env("COINGECKO_PROBE_PATH", "/api/v3/ping")
+COINGECKO_PATH = _env("COINGECKO_PROBE_PATH",
+                      "/api/v3/simple/price?ids=bitcoin&vs_currencies=usd")
 COINGECKO_KEY = _env("COINGECKO_API_KEY")
 
 ALCHEMY_BASE = _env("ALCHEMY_BASE_URL", "https://eth-mainnet.g.alchemy.com").rstrip("/")
@@ -133,12 +140,26 @@ def probe_zerion():
 
 
 def probe_coingecko():
-    # /ping is public; the key is optional here but the probe still reflects
-    # whether this exporter's network path to CoinGecko works.
+    # Probe the BTC price instead of /ping: it exercises the authenticated data
+    # path and produces a value worth plotting. The key is sent when present.
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     if COINGECKO_KEY:
         headers["x-cg-demo-api-key"] = COINGECKO_KEY
-    return _http(COINGECKO_BASE + COINGECKO_PATH, headers=headers) + (None,)
+    status, body = _http(COINGECKO_BASE + COINGECKO_PATH, headers=headers)
+    if status >= 400:
+        return status, body, None
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        raise ProbeError("invalid_json", status)
+    bitcoin = obj.get("bitcoin") if isinstance(obj, dict) else None
+    if not isinstance(bitcoin, dict) or "usd" not in bitcoin:
+        raise ProbeError("missing_field", status)
+    try:
+        price = float(bitcoin["usd"])
+    except (TypeError, ValueError):
+        raise ProbeError("invalid_field", status)
+    return status, body, {"bitcoin_price_usd": price}
 
 
 def probe_alchemy():
@@ -227,6 +248,7 @@ class Registry:
         self.lock = threading.Lock()
         self.states = {}
         self.block = {"height": 0, "timestamp": 0, "last_change_ts": 0.0, "network": ALCHEMY_NETWORK}
+        self.price = {"bitcoin_usd": None}
 
     def state(self, provider, probe):
         with self.lock:
@@ -240,16 +262,15 @@ class Registry:
             state = self.states[(provider, probe)]
             if kind == "success":
                 extra = state.success_update(kwargs["duration"], kwargs["status"], kwargs.get("extra"))
-                if extra:
+                if extra and "height" in extra:
                     height = extra["height"]
                     if height > self.block["height"]:
-                        if self.block["height"] > 0:
-                            self.block["last_change_ts"] = time.time()
-                        else:
-                            self.block["last_change_ts"] = time.time()
+                        self.block["last_change_ts"] = time.time()
                         self.block["height"] = height
                     self.block["timestamp"] = extra["timestamp"]
                     self.block["network"] = kwargs.get("network") or ALCHEMY_NETWORK
+                if extra and "bitcoin_price_usd" in extra:
+                    self.price["bitcoin_usd"] = extra["bitcoin_price_usd"]
             else:
                 state.failure(kwargs["reason"], kwargs["duration"], kwargs["status"],
                               kwargs.get("measured", True))
@@ -269,6 +290,7 @@ class Registry:
                     "last_success_ts": state.last_success_ts,
                 })
             block = dict(self.block)
+            price = dict(self.price)
 
         lines = []
 
@@ -331,6 +353,11 @@ class Registry:
                 labels = _merge(_labels(s), 'reason="%s"' % _escape(reason))
                 lines.append("provider_probe_errors_total%s %d" % (labels, count))
 
+        if price["bitcoin_usd"] is not None:
+            family("bitcoin_price_usd", "gauge",
+                   "Latest BTC price in USD reported by the CoinGecko probe.",
+                   [('{provider="coingecko",currency="usd"}', price["bitcoin_usd"])])
+
         network = block["network"]
         if block["height"] > 0:
             family("ethereum_block_height", "gauge",
@@ -347,7 +374,10 @@ class Registry:
                    [('{network="%s"}' % _escape(network), block["last_change_ts"])])
 
         family("provider_quality_probe_interval_seconds", "gauge",
-               "Configured interval between active probes.", [("", PROBE_INTERVAL)])
+               "Configured interval between active probes, per provider.",
+               [('{provider="zerion"}', PROBE_INTERVAL),
+                ('{provider="coingecko"}', COINGECKO_INTERVAL),
+                ('{provider="alchemy"}', PROBE_INTERVAL)])
         family("provider_quality_exporter_info", "gauge",
                "Exporter build information.", [('{version="%s"}' % VERSION, 1.0)])
         return "\n".join(lines) + "\n"
@@ -375,7 +405,7 @@ def _merge(base, extra):
     return base[:-1] + "," + extra + "}"
 
 
-def probe_loop(registry, provider, probe, fn, network=None):
+def probe_loop(registry, provider, probe, fn, network=None, interval=PROBE_INTERVAL):
     while True:
         started = time.monotonic()
         status = 0
@@ -409,7 +439,7 @@ def probe_loop(registry, provider, probe, fn, network=None):
                     registry.update(provider, probe, "success", duration=duration,
                                     status=status, extra=extra, network=network)
         elapsed = time.monotonic() - started
-        time.sleep(max(1.0, PROBE_INTERVAL - elapsed))
+        time.sleep(max(1.0, interval - elapsed))
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -441,20 +471,20 @@ def main():
     registry = Registry()
 
     targets = [
-        ("zerion", "http", probe_zerion, None),
-        ("coingecko", "http", probe_coingecko, None),
-        ("alchemy", "json_rpc", probe_alchemy, ALCHEMY_NETWORK),
+        ("zerion", "http", probe_zerion, None, PROBE_INTERVAL),
+        ("coingecko", "http", probe_coingecko, None, COINGECKO_INTERVAL),
+        ("alchemy", "json_rpc", probe_alchemy, ALCHEMY_NETWORK, PROBE_INTERVAL),
     ]
-    for provider, probe, fn, network in targets:
+    for provider, probe, fn, network, interval in targets:
         registry.state(provider, probe)
         threading.Thread(target=probe_loop, name="probe-%s" % provider,
-                         args=(registry, provider, probe, fn, network),
+                         args=(registry, provider, probe, fn, network, interval),
                          daemon=True).start()
 
     _Handler.registry = registry
     server = ThreadingHTTPServer((host, int(port)), _Handler)
-    print("provider-quality exporter listening on %s:%s (interval=%ss)" %
-          (host, port, PROBE_INTERVAL), flush=True)
+    print("provider-quality exporter listening on %s:%s (default=%ss, coingecko=%ss)" %
+          (host, port, PROBE_INTERVAL, COINGECKO_INTERVAL), flush=True)
     server.serve_forever()
 
 
