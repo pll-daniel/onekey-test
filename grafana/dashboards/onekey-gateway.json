@@ -10,8 +10,8 @@
   "panels": [
     {
       "id": 1,
-      "title": "Requests / sec",
-      "description": "All gateway requests per second, 1m rate.",
+      "title": "Requests / sec by provider",
+      "description": "All gateway requests per second by provider, 1m rate.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -26,11 +26,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(apisix_http_status{job=\"apisix\"}[1m]))",
+          "expr": "sum by (provider) (label_replace(rate(apisix_http_status{job=\"apisix\",route=~\"(zerion|coingecko|alchemy).*\"}[1m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -69,8 +70,8 @@
     },
     {
       "id": 2,
-      "title": "Success rate (2xx/3xx)",
-      "description": "Successful requests over all requests, 5m rate.",
+      "title": "Success rate by provider (2xx/3xx)",
+      "description": "Successful requests over all requests per provider, 5m rate.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -85,11 +86,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(apisix_http_status{job=\"apisix\",code=~\"2..|3..\"}[5m])) / sum(rate(apisix_http_status{job=\"apisix\"}[5m]))",
+          "expr": "sum by (provider) (label_replace(rate(apisix_http_status{job=\"apisix\",code=~\"2..|3..\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\")) / sum by (provider) (label_replace(rate(apisix_http_status{job=\"apisix\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -136,8 +138,8 @@
     },
     {
       "id": 3,
-      "title": "P95 latency",
-      "description": "P95 of total request latency (APISIX Prometheus histogram).",
+      "title": "P95 latency by provider",
+      "description": "P95 of total request latency by provider (APISIX Prometheus histogram).",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -152,11 +154,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (label_replace(rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\")))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -195,8 +198,8 @@
     },
     {
       "id": 4,
-      "title": "5xx errors / sec",
-      "description": "Gateway and upstream 5xx responses per second.",
+      "title": "5xx errors / sec by provider",
+      "description": "Gateway and upstream 5xx responses per second by provider.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -211,11 +214,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(apisix_http_status{job=\"apisix\",code=~\"5..\"}[1m]))",
+          "expr": "sum by (provider) (label_replace(rate(apisix_http_status{job=\"apisix\",code=~\"5..\",route=~\"(zerion|coingecko|alchemy).*\"}[1m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -262,7 +266,7 @@
     },
     {
       "id": 5,
-      "title": "Active connections",
+      "title": "Active connections (global)",
       "description": "nginx active connections.",
       "type": "stat",
       "datasource": {
@@ -283,6 +287,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "global",
           "instant": true,
           "range": false
         }
@@ -321,8 +326,8 @@
     },
     {
       "id": 6,
-      "title": "Rate-limited (429) / sec",
-      "description": "Requests rejected by limit-count or limit-conn.",
+      "title": "Rate-limited (429) / sec by provider",
+      "description": "Requests rejected by limit-count or limit-conn, by provider.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -342,6 +347,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -380,8 +386,8 @@
     },
     {
       "id": 7,
-      "title": "Circuit-broken (503) / sec",
-      "description": "503 responses, including api-breaker open circuits and credential errors.",
+      "title": "Circuit-broken (503) / sec by provider",
+      "description": "503 responses by provider, including api-breaker open circuits and credential errors.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -401,6 +407,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -439,8 +446,8 @@
     },
     {
       "id": 8,
-      "title": "Upstream healthy nodes",
-      "description": "1 = healthy, 0 = unhealthy per upstream node (from APISIX health checks).",
+      "title": "Upstream healthy nodes by provider",
+      "description": "1 = healthy, 0 = unhealthy per provider upstream (from APISIX health checks).",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -455,11 +462,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(apisix_upstream_status{job=\"apisix\"})",
+          "expr": "sum by (provider) (label_replace(apisix_upstream_status{job=\"apisix\"}, \"provider\", \"$1\", \"name\", \".*/(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "legendFormat": "{{provider}}",
           "instant": true,
           "range": false
         }
@@ -498,8 +506,8 @@
     },
     {
       "id": 9,
-      "title": "Request rate by route",
-      "description": "Per-route request rate; route ids map to provider/read-write.",
+      "title": "Request rate by provider",
+      "description": "Per-provider request rate; read and write routes for the same provider are summed.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -514,12 +522,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(apisix_http_status{job=\"apisix\"}[1m]))",
+          "expr": "sum by (provider) (label_replace(rate(apisix_http_status{job=\"apisix\",route=~\"(zerion|coingecko|alchemy).*\"}[1m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "{{route}}"
+          "legendFormat": "{{provider}}"
         }
       ],
       "fieldConfig": {
@@ -554,7 +562,7 @@
     {
       "id": 10,
       "title": "Response status distribution",
-      "description": "Requests per status code.",
+      "description": "Requests per provider and status code.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -569,12 +577,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (code) (rate(apisix_http_status{job=\"apisix\"}[1m]))",
+          "expr": "sum by (provider, code) (label_replace(rate(apisix_http_status{job=\"apisix\",route=~\"(zerion|coingecko|alchemy).*\"}[1m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\"))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "{{code}}"
+          "legendFormat": "{{provider}} {{code}}"
         }
       ],
       "fieldConfig": {
@@ -609,7 +617,7 @@
     {
       "id": 11,
       "title": "Latency percentiles",
-      "description": "Total request latency percentiles.",
+      "description": "Request latency percentiles by provider.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -624,30 +632,30 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\"}[5m])))",
+          "expr": "histogram_quantile(0.50, sum by (le, provider) (label_replace(rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\")))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "P50"
+          "legendFormat": "{{provider}} P50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (label_replace(rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\")))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "P95"
+          "legendFormat": "{{provider}} P95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le, provider) (label_replace(rate(apisix_http_latency_bucket{job=\"apisix\",type=\"request\",route=~\"(zerion|coingecko|alchemy).*\"}[5m]), \"provider\", \"$1\", \"route\", \"(zerion|coingecko|alchemy).*\")))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "P99"
+          "legendFormat": "{{provider}} P99"
         }
       ],
       "fieldConfig": {
@@ -697,12 +705,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "apisix_upstream_status{job=\"apisix\"}",
+          "expr": "label_replace(apisix_upstream_status{job=\"apisix\"}, \"provider\", \"$1\", \"name\", \".*/(zerion|coingecko|alchemy).*\")",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "legendFormat": "{{name}} {{ip}}:{{port}}"
+          "legendFormat": "{{provider}} {{ip}}:{{port}}"
         }
       ],
       "fieldConfig": {
