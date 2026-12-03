@@ -58,6 +58,7 @@ docker compose logs -f apisix-init     # 等待输出 "gateway configuration loa
 | 地址 | 用途 |
 | --- | --- |
 | `https://apisix-sg.starbugs.net` | **线上网关入口**（HTTPS；HTTP 自动 301，根路径 404 属正常） |
+| `https://grafana-sg.starbugs.net` | **线上 Grafana**（Dashboard / Explore） |
 | `http://127.0.0.1:9080` | 本地 compose 网关入口 |
 | `http://127.0.0.1:9180` | APISIX Admin API（demo 用，生产必须限制） |
 | `http://127.0.0.1:9091/apisix/prometheus/metrics` | Prometheus 指标 |
@@ -65,7 +66,7 @@ docker compose logs -f apisix-init     # 等待输出 "gateway configuration loa
 | `http://127.0.0.1:9090` | Prometheus UI |
 | `http://127.0.0.1:3000` | Grafana，已自动加载 “OneKey API Gateway” Dashboard |
 
-线上实例（`apisix-sg.starbugs.net`）只暴露网关；下文调用示例统一使用线上地址，本地调试时替换为 `http://127.0.0.1:9080`。`9180`/`9090`/`3000` 等管理面地址仅用于本地 compose，不要直接暴露到公网。
+线上实例提供网关入口 `apisix-sg.starbugs.net` 和 Grafana `grafana-sg.starbugs.net`；下文调用示例统一使用线上网关地址，本地调试时替换为 `http://127.0.0.1:9080`。`9180`/`9090`/`3000` 等管理面地址仅用于本地 compose，不要直接暴露到公网。
 
 修改 `.env` 后需要重建 APISIX 容器才能让 worker 读到新环境变量：
 
