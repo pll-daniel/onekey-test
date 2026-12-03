@@ -1,0 +1,10 @@
+{
+  "id": "zerion-read",
+  "name": "zerion-read",
+  "uri": "/zerion/*",
+  "methods": [
+    "GET",
+    "HEAD"
+  ],
+  "service_id": "zerion-read"
+}

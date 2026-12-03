@@ -1,0 +1,48 @@
+OneKey gateway load test
+date: 2026-12-02T14:54:39Z
+target: http://127.0.0.1:9080/zerion/v1/wallets (mock upstream, kept-alive)
+requests: 5000, concurrency: 50, logging: enabled, rate limit: raised
+
+This is ApacheBench, Version 2.3 <$Revision: 1923142 $>
+Copyright 1996 Adam Twiss, Zeus Technology Ltd, http://www.zeustech.net/
+Licensed to The Apache Software Foundation, http://www.apache.org/
+
+Benchmarking 127.0.0.1 (be patient)
+
+
+Server Software:        APISIX/3.21.0
+Server Hostname:        127.0.0.1
+Server Port:            9080
+
+Document Path:          /zerion/v1/wallets
+Document Length:        263 bytes
+
+Concurrency Level:      50
+Time taken for tests:   0.238 seconds
+Complete requests:      5000
+Failed requests:        0
+Keep-Alive requests:    5000
+Total transferred:      3319068 bytes
+HTML transferred:       1315000 bytes
+Requests per second:    21047.23 [#/sec] (mean)
+Time per request:       2.376 [ms] (mean)
+Time per request:       0.048 [ms] (mean, across all concurrent requests)
+Transfer rate:          13643.98 [Kbytes/sec] received
+
+Connection Times (ms)
+              min  mean[+/-sd] median   max
+Connect:        0    0   0.1      0       1
+Processing:     0    2   1.5      2      18
+Waiting:        0    2   1.5      2      18
+Total:          0    2   1.5      2      18
+
+Percentage of the requests served within a certain time (ms)
+  50%      2
+  66%      2
+  75%      3
+  80%      3
+  90%      4
+  95%      5
+  98%      7
+  99%     10
+ 100%     18 (longest request)

@@ -1,0 +1,10 @@
+{
+  "id": "coingecko-read",
+  "name": "coingecko-read",
+  "uri": "/coingecko/*",
+  "methods": [
+    "GET",
+    "HEAD"
+  ],
+  "service_id": "coingecko-read"
+}

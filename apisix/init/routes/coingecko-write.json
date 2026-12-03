@@ -1,0 +1,13 @@
+{
+  "id": "coingecko-write",
+  "name": "coingecko-write",
+  "uri": "/coingecko/*",
+  "methods": [
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS"
+  ],
+  "service_id": "coingecko-write"
+}

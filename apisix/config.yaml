@@ -1,0 +1,67 @@
+#
+# APISIX configuration for the OneKey gateway.
+# Secrets are *not* stored here: they are read from the container environment
+# by the onekey-auth plugin at request time.
+#
+apisix:
+  node_listen: 9080
+  enable_ipv6: false
+  enable_admin: true
+  enable_admin_cors: true
+
+  proxy_cache:
+    cache_ttl: 30s
+    zones:
+      - name: disk_cache_one
+        memory_size: 50m
+        disk_size: 1g
+        disk_path: /tmp/disk_cache_one
+        cache_levels: "1:2"
+
+# Custom plugins must be listed explicitly. This list replaces the default set,
+# so it contains only the plugins this gateway actually uses.
+plugins:
+  - request-id
+  - onekey-auth
+  - data-mask
+  - proxy-rewrite
+  - api-breaker
+  - limit-conn
+  - limit-count
+  - prometheus
+  - proxy-cache
+  - file-logger
+
+nginx_config:
+  # nginx only exposes declared environment variables to worker processes.
+  envs:
+    - ZERION_API_KEY
+    - COINGECKO_API_KEY
+    - ALCHEMY_API_KEY
+
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  etcd:
+    host:
+      - http://etcd:2379
+    prefix: /apisix
+    timeout: 30
+  admin:
+    admin_listen:
+      listen: 0.0.0.0
+      port: 9180
+    allow_admin:
+      - 0.0.0.0/0
+    admin_key:
+      - name: admin
+        key: onekey-admin-key-change-me
+        role: admin
+
+plugin_attr:
+  prometheus:
+    export_addr:
+      ip: 0.0.0.0
+      port: 9091
+    export_uri: /apisix/prometheus/metrics

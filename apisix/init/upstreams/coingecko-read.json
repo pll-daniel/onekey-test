@@ -1,0 +1,76 @@
+{
+  "id": "coingecko-read",
+  "name": "coingecko-read",
+  "type": "roundrobin",
+  "scheme": "https",
+  "pass_host": "rewrite",
+  "upstream_host": "api.coingecko.com",
+  "nodes": {
+    "api.coingecko.com:443": 1
+  },
+  "timeout": {
+    "connect": 3,
+    "send": 10,
+    "read": 30
+  },
+  "retries": 1,
+  "retry_timeout": 10,
+  "checks": {
+    "active": {
+      "type": "https",
+      "http_path": "/api/v3/ping",
+      "host": "api.coingecko.com",
+      "healthy": {
+        "interval": 30,
+        "successes": 2,
+        "http_statuses": [
+          200,
+          201,
+          204,
+          301,
+          302,
+          400,
+          401,
+          403,
+          404,
+          429
+        ]
+      },
+      "unhealthy": {
+        "interval": 10,
+        "http_failures": 3,
+        "tcp_failures": 2,
+        "timeouts": 2
+      }
+    },
+    "passive": {
+      "type": "https",
+      "healthy": {
+        "http_statuses": [
+          200,
+          201,
+          204,
+          301,
+          302,
+          400,
+          401,
+          403,
+          404,
+          429
+        ],
+        "successes": 3
+      },
+      "unhealthy": {
+        "http_statuses": [
+          500,
+          502,
+          503,
+          504
+        ],
+        "http_failures": 3,
+        "tcp_failures": 2,
+        "timeouts": 2
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "id": "alchemy",
+  "name": "alchemy",
+  "uri": "/alchemy/*",
+  "service_id": "alchemy"
+}

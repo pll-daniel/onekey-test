@@ -1,0 +1,54 @@
+OneKey gateway smoke test
+date: 2026-12-02T14:58:09Z
+target: mock upstream, 42 checks
+
+=== credential injection and path rewriting ===
+  ok   zerion status
+  ok   zerion method
+  ok   zerion path stripping
+  ok   zerion Basic auth
+  ok   client request id is propagated
+  ok   unknown header is forwarded
+  ok   Connection header is not forwarded
+  ok   Proxy-Connection header is not forwarded
+  ok   Keep-Alive header is not forwarded
+  ok   coingecko status
+  ok   coingecko path prefix
+  ok   coingecko API key header
+  ok   conflicting CoinGecko header is removed
+  ok   alchemy status
+  ok   alchemy path with key
+  ok   alchemy method
+=== method pass-through ===
+  ok   GET status
+  ok   GET forwarded
+  ok   POST status
+  ok   POST forwarded
+  ok   PUT status
+  ok   PUT forwarded
+  ok   PATCH status
+  ok   PATCH forwarded
+  ok   DELETE status
+  ok   DELETE forwarded
+  ok   OPTIONS status
+  ok   OPTIONS forwarded
+=== routing and request id ===
+  ok   unknown prefix is 404
+  ok   x-onekey-request-id response header
+=== circuit breaker (5 failures then open) ===
+  ok   failure 1 reaches upstream
+  ok   failure 2 reaches upstream
+  ok   failure 3 reaches upstream
+  ok   failure 4 reaches upstream
+  ok   failure 5 reaches upstream
+  ok   circuit opens after 5 failures
+  ok   degraded response body
+=== distributed rate limit (60/min per client id) ===
+  ok   rate limit rejects after 61 requests
+=== observability ===
+  ok   Prometheus exposes request status
+  ok   Prometheus exposes latency histogram
+  ok   Prometheus exposes active connections
+  ok   Prometheus exposes upstream health
+
+passed: 42, failed: 0

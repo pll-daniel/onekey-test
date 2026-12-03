@@ -1,0 +1,155 @@
+{
+  "id": "zerion-read",
+  "name": "zerion-read",
+  "upstream_id": "zerion-read",
+  "plugins": {
+    "request-id": {
+      "header_name": "x-onekey-request-id",
+      "include_in_response": true,
+      "algorithm": "uuid"
+    },
+    "onekey-auth": {
+      "provider": "zerion"
+    },
+    "data-mask": {
+      "request": [
+        {
+          "type": "header",
+          "name": "authorization",
+          "action": "replace",
+          "value": "***"
+        },
+        {
+          "type": "header",
+          "name": "x-cg-demo-api-key",
+          "action": "replace",
+          "value": "***"
+        },
+        {
+          "type": "header",
+          "name": "x-cg-pro-api-key",
+          "action": "replace",
+          "value": "***"
+        },
+        {
+          "type": "query",
+          "name": "api_key",
+          "action": "replace",
+          "value": "***"
+        }
+      ]
+    },
+    "proxy-rewrite": {
+      "headers": {
+        "remove": [
+          "host",
+          "connection",
+          "proxy-connection",
+          "keep-alive"
+        ]
+      }
+    },
+    "api-breaker": {
+      "break_response_code": 503,
+      "break_response_body": "{\"error\":{\"code\":\"provider_unavailable\",\"message\":\"circuit open after repeated upstream failures\",\"provider\":\"zerion\"}}",
+      "break_response_headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "key": "Retry-After",
+          "value": "60"
+        },
+        {
+          "key": "x-onekey-degraded",
+          "value": "true"
+        }
+      ],
+      "max_breaker_sec": 60,
+      "unhealthy": {
+        "http_statuses": [
+          500,
+          502,
+          503,
+          504
+        ],
+        "failures": 5
+      },
+      "healthy": {
+        "http_statuses": [
+          200,
+          201,
+          204
+        ],
+        "successes": 3
+      }
+    },
+    "limit-conn": {
+      "default_conn_delay": 0.1,
+      "only_use_default_delay": true,
+      "key_type": "var",
+      "rules": [
+        {
+          "conn": 100,
+          "burst": 20,
+          "key": "$server_addr"
+        },
+        {
+          "conn": 30,
+          "burst": 10,
+          "key": "$remote_addr"
+        }
+      ],
+      "rejected_code": 429,
+      "rejected_msg": "{\"error\":{\"code\":\"too_many_connections\",\"provider\":\"zerion\"}}"
+    },
+    "limit-count": {
+      "rules": [
+        {
+          "count": 60,
+          "time_window": 60,
+          "key": "$remote_addr $http_x_onekey_client_id"
+        },
+        {
+          "count": 120,
+          "time_window": 60,
+          "key": "$remote_addr"
+        }
+      ],
+      "policy": "redis",
+      "redis_host": "redis",
+      "redis_port": 6379,
+      "redis_timeout": 1000,
+      "redis_database": 0,
+      "rejected_code": 429,
+      "rejected_msg": "{\"error\":{\"code\":\"rate_limited\",\"provider\":\"zerion\"}}",
+      "show_limit_quota_header": true,
+      "allow_degradation": true
+    },
+    "prometheus": {},
+    "file-logger": {
+      "path": "/var/log/apisix/access.log",
+      "log_format": {
+        "ts": "$time_iso8601",
+        "request_id": "$apisix_request_id",
+        "provider": "$onekey_provider",
+        "route": "$route_id",
+        "method": "$request_method",
+        "uri": "$request_uri",
+        "status": "$status",
+        "upstream_status": "$upstream_status",
+        "upstream_addr": "$upstream_addr",
+        "client_ip": "$remote_addr",
+        "client_id": "$http_x_onekey_client_id",
+        "request_time_s": "$request_time",
+        "upstream_time_s": "$upstream_response_time",
+        "request_length": "$request_length",
+        "bytes_sent": "$body_bytes_sent",
+        "user_agent": "$http_user_agent"
+      },
+      "include_req_body": false,
+      "include_resp_body": false
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "zerion-write",
+  "name": "zerion-write",
+  "uri": "/zerion/*",
+  "methods": [
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS"
+  ],
+  "service_id": "zerion-write"
+}

@@ -1,0 +1,80 @@
+services:
+  etcd:
+    image: bitnamilegacy/etcd:3.5.11
+    restart: unless-stopped
+    environment:
+      ETCD_ENABLE_V2: "true"
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_ADVERTISE_CLIENT_URLS: "http://etcd:2379"
+      ETCD_LISTEN_CLIENT_URLS: "http://0.0.0.0:2379"
+    volumes:
+      - etcd_data:/bitnami/etcd
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+
+  apisix:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - etcd
+      - redis
+    environment:
+      ZERION_API_KEY: ${ZERION_API_KEY:-}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
+    ports:
+      - "9080:9080"   # gateway
+      - "9180:9180"   # Admin API (restrict this in production)
+      - "9091:9091"   # Prometheus metrics
+    volumes:
+      - apisix_logs:/var/log/apisix
+
+  apisix-init:
+    image: curlimages/curl:8.10.1
+    depends_on:
+      - apisix
+    environment:
+      ADMIN_KEY: onekey-admin-key-change-me
+    volumes:
+      - ./apisix/init:/init:ro
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    restart: "no"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    depends_on:
+      - apisix
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+
+volumes:
+  etcd_data:
+  redis_data:
+  apisix_logs:
+  prometheus_data:
+  grafana_data:
