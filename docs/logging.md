@@ -20,7 +20,7 @@
 | 追踪单个请求的完整生命周期 | `request_id` + 入口/路由/上游/耗时/响应字段 |
 | 快速定位错误和异常 | `status`、`upstream_status`、`provider`、`route`、`request_id`；错误码语义见 README |
 | 按 Provider、状态码、错误类型分析 | Loki label：`provider`、`status`；P99 等指标另走 Prometheus |
-| 敏感信息脱敏 | 不记录 API Key、不记录请求/响应 body；Alchemy Key 只在上游 URI |
+| 敏感信息脱敏 | 不记录 API Key、不记录请求/响应 body；Alchemy Key 只在上游 URI，error log 入库前脱敏 |
 | 避免大 Body 导致日志膨胀 | 只记录 `request_length` / `bytes_sent`，不落 body |
 
 ## 2. 数据流
@@ -32,16 +32,19 @@
 APISIX
   ├── request-id   生成/沿用 x-onekey-request-id
   ├── onekey-auth  注入 provider 凭据（详见 auth.md）
-  └── file-logger  请求结束写 /var/log/apisix/access.log（JSON Lines）
+  ├── file-logger  请求结束写 /var/log/apisix/access.log（JSON Lines）
+  └── nginx error_log  写 /var/log/apisix/error.log（纯文本）
   │
   ▼
-/var/log/apisix/access.log（Docker named volume apisix_logs）
+/var/log/apisix/{access,error}.log（Docker named volume apisix_logs）
   │  Alloy 只读挂载
   ▼
 Grafana Alloy
-  ├── loki.source.file      tail 文件
-  ├── loki.process          解析 JSON、设置时间戳、打 label、放 structured metadata
-  └── loki.write            推送 http://loki:3100/loki/api/v1/push
+  ├── loki.source.file       tail access.log
+  ├── loki.process           解析 JSON、设置时间戳、打 label、放 structured metadata
+  ├── local.file_match + loki.source.file   tail error.log（文件后创建也能发现）
+  ├── loki.process           error log 只加来源 label，保留原文
+  └── loki.write             推送 http://loki:3100/loki/api/v1/push
   │
   ▼
 Loki（tsdb + filesystem，保留 168h）
@@ -50,7 +53,7 @@ Loki（tsdb + filesystem，保留 168h）
 Grafana Explore / Loki API
 ```
 
-部署上 Alloy 依赖 APISIX 启动；APISIX 镜像预创建了空的 `access.log`，保证 Alloy 首次启动时文件已经存在（Alloy 不会对不存在的文件自动重试）。
+`apisix/config.yaml` 的 `nginx_config.error_log` 把 nginx 自身的 error log 从默认的 `/dev/stderr` 改到 `/var/log/apisix/error.log`，`error_log_level: error` 过滤掉健康检查的 warn 噪音。APISIX 镜像会预创建空的 `access.log` / `error.log`；已有 named volume 里没有 `error.log` 时，nginx 启动会创建，Alloy 的 `local.file_match` 每 10s 重扫，文件出现后自动开始采集。
 
 ## 3. `request-id`：关联 ID 的生成与传递
 
@@ -230,6 +233,16 @@ stage.structured_metadata {
 - **structured metadata** 可过滤但不进索引，适合 `request_id` 这种高基数字段，避免 label 基数爆炸；
 - `uri`、`client_ip`、`user_agent` 等高基数字段不做 label，查询时用 `| json` 解析即可。
 
+### 5.4 APISIX error log（纯文本）
+
+`apisix/config.yaml` 把 nginx 自身的 error log 指到 `/var/log/apisix/error.log` 后，Alloy 用独立的 `local.file_match "apisix_error"` / `loki.source.file "apisix_error"` 采集；`loki.process "apisix_error"` 先用 `stage.replace` 把上游 URL 里的 Alchemy key（`/v2/<key>`）替换成 `***`，再只加 `job=apisix`、`log_type=error` 两个静态 label，不解析文本，避免 Lua 堆栈等非标准行被丢。查询：
+
+```logql
+{job="apisix", log_type="error"} |= "request_id"
+```
+
+nginx error 行的 `request_id` 与 access log 的 `request_id` 相同，可以用 `x-onekey-request-id` 把两边的超时/插件报错和请求记录串起来。
+
 ## 6. Loki 存储与保留
 
 `loki/loki-config.yml` 关键配置：
@@ -315,7 +328,7 @@ sum by (provider) (
 
 ### 9.1 脱敏
 
-- 不记录 API Key：Zerion/CoinGecko 的 Key 只在请求 header 中；Alchemy 的 Key 只拼进**上游 URI**，`uri` 字段记录的是客户端原始路径 `/alchemy/...`；
+- 不记录 API Key：Zerion/CoinGecko 的 Key 只在请求 header 中；Alchemy 的 Key 只拼进**上游 URI**，`uri` 字段记录的是客户端原始路径 `/alchemy/...`；nginx error log 的 upstream 报错会带完整上游 URL，Alloy 入库前用 `stage.replace` 把 `/v2/<key>` 换成 `/v2/***`；
 - 不记录请求/响应 body（`include_req_body` / `include_resp_body` 为 false），只记录 `request_length` / `bytes_sent`；
 - `uri` 会记录客户端 query string，如果 query 里带敏感参数，需要在客户端避免或额外脱敏；
 - `client_id` 来自客户端 header，可伪造，仅用于维度分析，不做鉴权。

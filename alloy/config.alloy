@@ -70,7 +70,48 @@ loki.process "apisix" {
   forward_to = [loki.write.local.receiver]
 }
 
-// 3. 写入 Loki。
+// 3. APISIX nginx error log（纯文本，非 JSON）。
+//
+// APISIX 镜像默认把 logs/error.log 软链到 /dev/stderr；config.yaml 已改成
+// /var/log/apisix/error.log，因此这里能像 access.log 一样 tail 共享 volume。
+//
+// 用 local.file_match 而不是静态 targets：首次部署/已有 volume 里文件可能
+// 还没被 nginx 创建，静态 tail 启动失败后不会重试；file_match 每 10s 重新
+// 扫描，文件出现后自动开始采集。
+local.file_match "apisix_error" {
+  path_targets = [
+    {"__path__" = "/var/log/apisix/error.log"},
+  ]
+  sync_period = "10s"
+}
+
+loki.source.file "apisix_error" {
+  targets    = local.file_match.apisix_error.targets
+  forward_to = [loki.process.apisix_error.receiver]
+}
+
+loki.process "apisix_error" {
+  // nginx 的 upstream 报错会带上完整上游 URL，Alchemy 的 Key 在路径里
+  // （/v2/<key>），必须在入库前脱敏。stage.replace 只替换第一个 capture
+  // group，所以用 (?:/v2/) 做非捕获前缀，只把 key 这一段换成 ***。
+  stage.replace {
+    expression = `(?:/v2/)([^"/\s]+)`
+    replace    = "***"
+  }
+
+  // 只加来源 label；error log 是 nginx 自由格式文本，保留原文，
+  // 查询时用 |~ "..." 过滤，避免解析失败丢行。
+  stage.static_labels {
+    values = {
+      job      = "apisix",
+      log_type = "error",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+// 4. 写入 Loki。
 loki.write "local" {
   endpoint {
     url = "http://loki:3100/loki/api/v1/push"

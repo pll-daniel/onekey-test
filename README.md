@@ -185,14 +185,14 @@ apisix_upstream_status
 
 - Grafana Dashboard 包含 12 个面板：吞吐、成功率、P50/P95/P99、5xx、429、503、活跃连接、健康节点、按路由速率、状态码分布等。
 - 访问日志在容器内 `/var/log/apisix/access.log`，每行一个 JSON，字段包括 `ts`、`request_id`、`provider`、`route`、`method`、`uri`、`status`、`upstream_status`、`upstream_addr`、`client_ip`、`client_id`、`request_time_s`、`upstream_time_s`、`request_length`、`bytes_sent`、`user_agent`。
-- API Key 不进入日志；`data-mask` 对 `authorization`、`x-cg-*`、query `api_key` 做 `***` 脱敏。请求/响应 Body 默认不记录，避免大 Body 膨胀。
+- API Key 不进入日志；`data-mask` 对 `authorization`、`x-cg-*`、query `api_key` 做 `***` 脱敏。nginx error log 的上游 URL 由 Alloy 入库前把 Alchemy 的 `/v2/<key>` 替换成 `/v2/***`。请求/响应 Body 默认不记录，避免大 Body 膨胀。
 
 ### 日志采集（Loki + Alloy）
 
 `docker compose` 额外启动两个容器：
 
 - `loki`（`grafana/loki:3.7.11`，:3100）：日志存储，数据在 `loki_data` volume，保留 7 天（`loki/loki-config.yml`）。
-- `alloy`（`grafana/alloy:v1.22.0`，:12345）：采集 `apisix_logs` volume 中的 `/var/log/apisix/access.log`，解析 JSON 后写入 Loki（`alloy/config.alloy`）。Alloy UI 在 http://localhost:12345。
+- `alloy`（`grafana/alloy:v1.22.0`，:12345）：采集 `apisix_logs` volume 中的 `/var/log/apisix/access.log`（JSON Lines）和 `/var/log/apisix/error.log`（nginx error 文本），写入 Loki（`alloy/config.alloy`）。Alloy UI 在 http://localhost:12345。
 
 Grafana 已自动配置 `Loki` 数据源（`grafana/provisioning/datasources/loki.yml`），打开 http://localhost:3000 的 Explore 选 Loki 即可。常用 LogQL：
 
@@ -208,6 +208,9 @@ sum by (status) (count_over_time({job="apisix", provider="zerion"}[5m]))
 
 # 按路由统计速率
 sum by (route) (rate({job="apisix"}[1m]))
+
+# nginx error log（上游超时、Lua 报错等）
+{job="apisix", log_type="error"} |= "request_id"
 ```
 
 label 只放低基数字段（`provider`、`route`、`method`、`status`、`client_id`）；`request_id` 放 structured metadata，`uri`、`client_ip` 等高基数字段留在日志行里、查询时用 `| json` 解析，避免 index 膨胀。若拉不到上面 pin 的镜像 tag，换成当前可用的 Loki 3.x / Alloy 1.x 即可，配置格式兼容；国内网络拉不动 Docker Hub 时，可先 `docker pull docker.m.daocloud.io/grafana/loki:3.7.11` / `…/grafana/alloy:v1.22.0`，再 `docker tag` 成标准镜像名。

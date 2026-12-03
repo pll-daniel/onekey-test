@@ -33,6 +33,13 @@ plugins:
   - file-logger
 
 nginx_config:
+  # nginx's own error log (plugin/Lua errors, upstream timeouts, health-check
+  # warnings). The image defaults to `logs/error.log`, which is a symlink to
+  # /dev/stderr; write it to the shared volume instead so Alloy can ship it to
+  # Loki together with the structured access log.
+  error_log: /var/log/apisix/error.log
+  error_log_level: error
+
   # nginx only exposes declared environment variables to worker processes.
   envs:
     - ZERION_API_KEY
