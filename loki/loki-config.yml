@@ -1,0 +1,50 @@
+# Loki 3.x 单二进制配置，供本地 demo 使用。
+# 数据落本地文件系统（loki_data volume），保留 7 天。
+# 生产环境应换成对象存储 + 分布式部署，并规划 index/retention。
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: info
+
+# 关闭匿名用量统计，本地环境不对外上报
+analytics:
+  reporting_enabled: false
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2024-04-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Alloy 用 structured metadata 放 request_id 等字段，需要显式开启
+  allow_structured_metadata: true
+  retention_period: 168h          # 7 天
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  # filesystem 存储必须显式指定删除请求的存储后端
+  delete_request_store: filesystem

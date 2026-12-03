@@ -45,6 +45,20 @@ services:
     entrypoint: ["/bin/sh", "/init/init.sh"]
     restart: "no"
 
+  # 主动探活三家 provider（Zerion / CoinGecko / Alchemy），把可用性、延迟、
+  # HTTP 状态、响应合法性以及以太坊块高转成 Prometheus 指标。
+  provider-quality:
+    build: ./provider-quality
+    restart: unless-stopped
+    environment:
+      ZERION_API_KEY: ${ZERION_API_KEY:-}
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
+      PROBE_INTERVAL_SECONDS: ${PROBE_INTERVAL_SECONDS:-30}
+      PROBE_TIMEOUT_SECONDS: ${PROBE_TIMEOUT_SECONDS:-8}
+    ports:
+      - "9402:9402"   # exporter 原始指标，调试用
+
   prometheus:
     image: prom/prometheus:v2.55.1
     restart: unless-stopped
@@ -56,11 +70,44 @@ services:
     ports:
       - "9090:9090"
 
+  # 日志存储：单二进制 Loki，数据落 loki_data volume，保留 7 天。
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+
+  # 日志采集：Alloy 读取 apisix_logs volume 里的 access.log，解析后写入 Loki。
+  # 以 root 运行，只为了能读另一容器 apisix 用户写出的日志文件（本地 demo 用）。
+  alloy:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    user: "0:0"
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - apisix_logs:/var/log/apisix:ro
+      - alloy_data:/var/lib/alloy/data
+    ports:
+      - "12345:12345"   # Alloy UI
+    depends_on:
+      - loki
+      - apisix
+
   grafana:
     image: grafana/grafana:11.3.0
     restart: unless-stopped
     depends_on:
       - prometheus
+      - loki
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -78,3 +125,5 @@ volumes:
   apisix_logs:
   prometheus_data:
   grafana_data:
+  loki_data:
+  alloy_data:

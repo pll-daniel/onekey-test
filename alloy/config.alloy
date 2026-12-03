@@ -1,0 +1,77 @@
+// Grafana Alloy：采集 APISIX file-logger 的 JSON 日志并写入 Loki。
+//
+// 数据流：
+//   /var/log/apisix/access.log（apisix_logs volume，只读挂载）
+//     -> loki.source.file.apisix_access   tail 文件
+//     -> loki.process.apisix              解析 JSON、时间戳、label、structured metadata
+//     -> loki.write.local                 推送至 http://loki:3100
+//
+// 日志字段见 apisix/init/services/*.json 里的 file-logger.log_format，
+// 以及 DESIGN.md「6.1 结构化日志」。
+
+// 1. 读取日志文件。文件不存在时会持续轮询等待（不会退出）。
+loki.source.file "apisix_access" {
+  targets = [
+    {"__path__" = "/var/log/apisix/access.log"},
+  ]
+  forward_to = [loki.process.apisix.receiver]
+}
+
+// 2. 解析与打标。
+loki.process "apisix" {
+  // 静态 label：标识数据来源，查询时用来限定范围
+  stage.static_labels {
+    values = {
+      job      = "apisix",
+      log_type = "access",
+    }
+  }
+
+  // 每行是一个 JSON 对象，这里只抽取后续要用的字段。
+  stage.json {
+    expressions = {
+      ts         = "ts",
+      request_id = "request_id",
+      provider   = "provider",
+      route      = "route",
+      method     = "method",
+      status     = "status",
+      client_id  = "client_id",
+    }
+  }
+
+  // 用日志里的 ts（$time_iso8601，带时区的 RFC3339）作为事件时间，
+  // 而不是 Alloy 的采集时间，避免补采/延迟造成时间错位。
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339"
+  }
+
+  // 低基数、排障时最常用来过滤的字段做成 label，进入索引。
+  // 注意：uri、client_ip 等高基数字段不要做 label，查询时用 | json 解析即可。
+  stage.labels {
+    values = {
+      provider  = "",
+      route     = "",
+      method    = "",
+      status    = "",
+      client_id = "",
+    }
+  }
+
+  // 高基数但需要按值过滤的字段放 structured metadata：可过滤，但不进索引。
+  stage.structured_metadata {
+    values = {
+      request_id = "",
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+// 3. 写入 Loki。
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

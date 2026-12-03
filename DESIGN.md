@@ -31,6 +31,8 @@
 | 单请求全生命周期追踪 | 结构化 JSON 日志：request_id、provider、route、upstream、耗时、字节数 | `file-logger` |
 | 错误定位 | HTTP 状态、`upstream_status`、`upstream_addr`、耗时、request_id 联合定位 | 同上 |
 | 按 Provider/状态码/错误类型分析 | JSON 字段可直接被 Loki/ES/ClickHouse 聚合；provider 来自 `$onekey_provider` | 同上 |
+| Provider 主动质量探活 | 独立 exporter 定期探测三家 provider，输出成功率/延迟/HTTP 状态/JSON 合法性 | `provider-quality/exporter.py` |
+| 以太坊块高监控 | Alchemy `eth_getBlockByNumber` 解析块高与时间戳，输出块高/块年龄/停滞信号 | 同上 |
 | API Key 脱敏 | 日志不记录认证 header；`data-mask` 对 authorization/query 做纵深防御 | `file-logger` + `data-mask` |
 | 大 Body 防膨胀 | 不记录请求/响应 Body；插件默认也有 `max_*_body_bytes` 截断能力 | `file-logger` |
 | 熔断 | `api-breaker`，5 次 5xx 后打开，指数退避，返回 503 + `Retry-After` + `x-onekey-degraded` | services |
@@ -200,6 +202,30 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 
 建议生产告警：5xx 比例 > 1% 持续 5 分钟；P95 > 2s；`apisix_upstream_status == 0` 持续 1 分钟；429 突增；Redis 不可用。
 
+另外 `provider-quality.json` 是第二套 Dashboard（10 个面板），对应 5.3 的主动探活指标。
+
+### 5.3 供应商质量探活
+
+`apisix_*` 是被动指标：只有流量经过网关才有数据，也无法区分“provider 挂了”和“没人调用”。`provider-quality` 用独立探针每 30 秒主动请求三家 provider，补齐“没有流量时的质量判断”：
+
+| provider | 探测 | 质量信号 |
+| --- | --- | --- |
+| Zerion | `GET /v1/chains` + Basic Auth | 成功率、延迟、HTTP 状态 |
+| CoinGecko | `GET /api/v3/ping`（可选 demo key） | 成功率、延迟、HTTP 状态 |
+| Alchemy | `POST /v2/<key>`，`eth_getBlockByNumber` | 成功率、延迟、JSON-RPC error、块高与块年龄 |
+
+指标设计：
+
+- `provider_probe_success` / `provider_probe_http_status` / `provider_probe_json_valid`：最近一次探测的结论，按 `provider`、`probe` 打标签。
+- `provider_probe_duration_seconds`（gauge）与 `provider_probe_latency_seconds_bucket`（histogram）：既要“最近一次多慢”，也要 P50/P95 趋势。
+- `provider_probe_errors_total{reason}`：失败原因分类（`missing_api_key`、`timeout`、`auth_error`、`rate_limited`、`http_4xx`、`http_5xx`、`invalid_json`、`json_rpc_error` 等）。分类放在 exporter 内部，避免在 Prometheus 侧用状态码猜。
+- `provider_api_key_configured`：Key 是否配置，和“网络失败”区分开；缺 Key 时探测不会发出请求，避免把配置错误误判成 provider 故障。
+- Ethereum：`ethereum_block_height`、`ethereum_block_timestamp_seconds`、`ethereum_block_age_seconds`、`ethereum_block_height_last_change_timestamp_seconds`。块高停滞判断用 `time() - ..._last_change_timestamp_seconds > 60`；探测失败时保留最后一次成功值，用块年龄/最后变化时间识别“陈旧数据”，而不是把块高清零。
+
+为什么不用现成 exporter：blackbox_exporter 只支持 HTTP GET 探活，无法 POST JSON-RPC，也不能解析 `result.number` 的 hex；json_exporter 能转 JSON，但 hex→int 和失败原因分类仍需额外脚本。标准库 exporter 单进程覆盖两类协议，按 provider 统一打标签，部署成本最低。
+
+取舍：主动探活会消耗 provider 配额（默认每 30 秒 3 个请求），生产要按配额调整间隔或只在关键时段探测；探测出口是 exporter 容器所在网络，与网关出口不一定是同一条链路，因此不能替代 `apisix_http_*` 和访问日志，二者互补。
+
 ## 6. 日志方案
 
 ### 6.1 结构化日志
@@ -234,6 +260,14 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 - **聚合分析**：JSON 字段可直接导入 Loki / Elasticsearch / ClickHouse，按 `provider`、`status`、`upstream_status` 分组。
 - **错误类型**：当前按 HTTP 状态码区分（502 连接/协议错误、504 超时、503 熔断/凭据缺失、429 限流）。没有把错误类型做成独立字段，因为 APISIX 的 `api-breaker` / upstream 不会把“连接失败/超时/DNS”写进 `upstream_status`；如需更细粒度，可在 `onekey-auth` 或自定义 log 阶段补充 `ctx.var.upstream_connect_failure` 等变量。这是有意识的取舍，避免为了一个字段引入额外插件。
 
+具体追踪流程：
+
+1. **拿到 id**：调用方传 `x-onekey-request-id`（便于和自己的日志串联），或从响应头读回；`request-id` 插件保证“有则沿用、无则生成”，并写 `$apisix_request_id`。
+2. **查网关日志**：Grafana Explore 或 LogQL API 执行 `{job="apisix"} | json | request_id="<id>"`。`request_id` 是 structured metadata，不是 label，必须 `| json` 后才能过滤；一行日志即可给出 `ts`、`provider`、`route`、`status`、`upstream_status`、`upstream_addr`、`request_time_s`、`upstream_time_s`、`bytes_sent`。
+3. **判断责任方**：`upstream_status` 为空且 `status=503` 看响应体 `error`（`provider_unavailable` 熔断 / `credential_missing` 缺 Key）；`502/504` 看 `upstream_addr` 是否连不上或超时；`status` 与 `upstream_status` 同为 5xx 则是 provider 侧错误；`request_time_s - upstream_time_s` 是网关自身开销。
+4. **横向聚合**：按 `client_id`、`provider`、`status` 做 `count_over_time`，把“单请求追踪”扩展到“谁在制造错误、错误集中在哪个 provider/时间段”。
+5. **边界**：`x-onekey-request-id` 默认透传到 provider（proxy-rewrite 只删 connection 类 header），但 provider 不保证回传；因此它只能把“网关这一跳”与调用方串起来，跨 provider 的完整链路不承诺可追，除非 provider 侧也记录该 header。
+
 ### 6.3 脱敏与体积
 
 - 日志格式不包含 `Authorization`、`x-cg-*` 等认证 header；`data-mask` 仍然配置为纵深防御：对 `authorization`、`x-cg-demo-api-key`、`x-cg-pro-api-key` 和 query 参数 `api_key` 做 `replace ***`。
@@ -242,7 +276,7 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 
 ### 6.4 日志外送
 
-demo 用本地文件，生产建议：
+demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Grafana Alloy 采集后写入 Loki，Grafana 里可直接查询（见 README「日志采集」）。生产建议：
 
 - 用 Vector / Fluent Bit / Filebeat 采集 named volume，送到 Loki/ES/ClickHouse；
 - 或直接换 `http-logger` / `kafka-logger` / `clickhouse-logger`，避免容器本地磁盘增长；
@@ -318,10 +352,13 @@ demo 用本地文件，生产建议：
 | `apisix-init` | 一次性配置加载 |
 | `prometheus` | 指标采集 |
 | `grafana` | Dashboard |
+| `loki` | 日志存储与查询 |
+| `alloy` | 采集 `/var/log/apisix/access.log` 并写入 Loki |
+| `provider-quality` | 主动探活三家 provider，输出质量指标 |
 
 ### 9.2 镜像
 
-`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做三件事：覆盖 `config.yaml`、放入 `onekey-auth.lua`、创建 `/var/log/apisix` 并授权给 `apisix` 用户。没有重新编译 OpenResty，构建快、可复现。
+`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做四件事：覆盖 `config.yaml`、放入 `onekey-auth.lua`、创建 `/var/log/apisix` 并预置空 `access.log`、授权给 `apisix` 用户。预置日志文件是为了让 Docker 在初始化 named volume 时把它复制进去，避免 Alloy 启动时文件还不存在而跳过采集（Alloy 对不存在的文件不自动重试）。没有重新编译 OpenResty，构建快、可复现。
 
 ### 9.3 生产清单
 
@@ -376,6 +413,9 @@ Time per request:       2.376 ms (mean)
 4. **Key 轮换需重启**：环境变量在 worker 启动时读取；生产可接 secret provider 做运行时刷新。
 5. **错误类型粒度**：日志用 HTTP 状态 + upstream 状态区分，未单独区分 DNS/连接/超时；可按 6.2 的方式扩展。
 6. **文件日志**：需要外部采集/切割，否则 volume 会增长。
+7. **主动探活依赖出口与配额**：`provider-quality` 从 exporter 容器出网，和网关出口不一定同链路；默认 30 秒一次、三家 3 个请求，会消耗 provider 配额，生产需按套餐调整间隔。没有 Key 时只记录 `missing_api_key`，不会发出真实请求。
+8. **探活失败保留旧值**：块高/延迟等 gauge 在探测失败时保留最后一次成功值，必须结合 `ethereum_block_age_seconds`、`ethereum_block_height_last_change_timestamp_seconds`、`provider_probe_last_success_timestamp_seconds` 判断数据是否陈旧，单看 `ethereum_block_height` 会误判。
+9. **Grafana provisioning 目录**：仓库里原先同时存在 `grafana/provisioning/dashboards/dashboards.yml` 与 `onekey.yml` 两个 provider，指向同一目录，导致同 UID Dashboard 重复导入、新 Dashboard 无法保存；已删除重复文件 `dashboards.yml`，只保留 `onekey.yml`。
 
 ## 12. 关键实现细节（踩坑记录）
 

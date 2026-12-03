@@ -10,7 +10,7 @@
 - **凭据不落配置**：API Key 只从容器环境变量读取，运行时不写入路由 JSON、日志
 - **全方法支持**：读接口与写接口拆路由，写请求不自动重试，避免重复提交
 - **稳定性**：超时、幂等重试、熔断、多维度限流、连接数限制、主被动健康检查
-- **可观测性**：Prometheus 指标 + 12 面板 Grafana Dashboard + 单行 JSON 访问日志
+- **可观测性**：Prometheus 指标 + 两套 Grafana Dashboard（12 面板网关 + 10 面板 provider 质量）+ 单行 JSON 访问日志
 - **热更新**：etcd + Admin API，运行期改路由/插件无需 reload
 - **可测试**：自带 mock upstream，不需要真实 API Key 就能跑完整功能测试
 
@@ -36,6 +36,9 @@ client ── 9080 ──▶ APISIX (OpenResty/Lua)
         │
         ▼
   api.zerion.io / api.coingecko.com / eth-mainnet.g.alchemy.com
+
+另有一个独立于网关的主动探活服务 provider-quality（:9402），直接调用三家 provider，
+把可用性、延迟、HTTP 状态、响应合法性和 Ethereum 块高输出为 Prometheus 指标。
 ```
 
 ## 快速开始
@@ -57,6 +60,7 @@ docker compose logs -f apisix-init     # 等待输出 "gateway configuration loa
 | `http://127.0.0.1:9080` | 网关入口 |
 | `http://127.0.0.1:9180` | APISIX Admin API（demo 用，生产必须限制） |
 | `http://127.0.0.1:9091/apisix/prometheus/metrics` | Prometheus 指标 |
+| `http://127.0.0.1:9402/metrics` | provider-quality 探活指标（调试用） |
 | `http://127.0.0.1:9090` | Prometheus UI |
 | `http://127.0.0.1:3000` | Grafana，已自动加载 “OneKey API Gateway” Dashboard |
 
@@ -133,6 +137,126 @@ apisix_upstream_status
 - 访问日志在容器内 `/var/log/apisix/access.log`，每行一个 JSON，字段包括 `ts`、`request_id`、`provider`、`route`、`method`、`uri`、`status`、`upstream_status`、`upstream_addr`、`client_ip`、`client_id`、`request_time_s`、`upstream_time_s`、`request_length`、`bytes_sent`、`user_agent`。
 - API Key 不进入日志；`data-mask` 对 `authorization`、`x-cg-*`、query `api_key` 做 `***` 脱敏。请求/响应 Body 默认不记录，避免大 Body 膨胀。
 
+### 日志采集（Loki + Alloy）
+
+`docker compose` 额外启动两个容器：
+
+- `loki`（`grafana/loki:3.7.11`，:3100）：日志存储，数据在 `loki_data` volume，保留 7 天（`loki/loki-config.yml`）。
+- `alloy`（`grafana/alloy:v1.22.0`，:12345）：采集 `apisix_logs` volume 中的 `/var/log/apisix/access.log`，解析 JSON 后写入 Loki（`alloy/config.alloy`）。Alloy UI 在 http://localhost:12345。
+
+Grafana 已自动配置 `Loki` 数据源（`grafana/provisioning/datasources/loki.yml`），打开 http://localhost:3000 的 Explore 选 Loki 即可。常用 LogQL：
+
+```logql
+# 5xx 请求
+{job="apisix"} | json | status >= 500
+
+# 按 request_id 追一次请求
+{job="apisix"} | json | request_id="<request-id>"
+
+# 按 provider 看状态码分布
+sum by (status) (count_over_time({job="apisix", provider="zerion"}[5m]))
+
+# 按路由统计速率
+sum by (route) (rate({job="apisix"}[1m]))
+```
+
+label 只放低基数字段（`provider`、`route`、`method`、`status`、`client_id`）；`request_id` 放 structured metadata，`uri`、`client_ip` 等高基数字段留在日志行里、查询时用 `| json` 解析，避免 index 膨胀。若拉不到上面 pin 的镜像 tag，换成当前可用的 Loki 3.x / Alloy 1.x 即可，配置格式兼容；国内网络拉不动 Docker Hub 时，可先 `docker pull docker.m.daocloud.io/grafana/loki:3.7.11` / `…/grafana/alloy:v1.22.0`，再 `docker tag` 成标准镜像名。
+
+### 用 request_id 追一次请求
+
+网关在每个 service 上启用了 `request-id` 插件（header 名 `x-onekey-request-id`）：客户端带了就沿用原值，没带就生成 UUIDv4；网关把该 header 注入上游请求，并在响应头回带同值。访问日志每一行都记录 `request_id`，所以一次请求在网关里的完整生命周期可以用一条查询还原。
+
+1. 拿到 request_id：调用方自己传 `x-onekey-request-id`（适合把网关日志和自己服务日志串起来），或从响应头读取。
+   ```bash
+   curl -i -H 'x-onekey-request-id: trace-demo-123' \
+        -H 'x-onekey-client-id: demo' \
+        'http://127.0.0.1:9080/zerion/v1/wallets?limit=1'
+   ```
+2. 在 Grafana Explore（数据源 Loki）或 LogQL API 查询：
+   ```logql
+   {job="apisix"} | json | request_id="trace-demo-123"
+   ```
+   一行日志里同时有 `provider`、`route`、`status`、`upstream_status`、`upstream_addr`、`request_time_s`、`upstream_time_s`、`bytes_sent`，按 `ts` 即可还原这次请求的时间线。
+3. 用字段定位问题：
+   - `status=503` 且 `upstream_status` 为空：熔断打开或凭据缺失，看响应体里的 `error`（`provider_unavailable` / `credential_missing`）；
+   - `status=502/504`：网关到 provider 的连接/协议错误或超时，`upstream_addr` 是目标节点；
+   - `status` 和 `upstream_status` 都是 5xx：provider 侧返回错误，把 request_id 报给 provider 排查；
+   - `request_time_s - upstream_time_s` 是网关自身开销（插件、排队、重试）。
+4. 按调用方或错误聚合：
+   ```logql
+   {job="apisix"} | json | client_id="demo" | status >= 500
+   sum by (provider, status) (count_over_time({job="apisix"} | json [5m]))
+   ```
+5. 注意：`request_id` 是 structured metadata，不是 Loki label，**不能**写 `{request_id="..."}`，必须先 `| json`；同理不要把它加成 label，否则 index 基数会随请求数增长。
+
+**为什么没有引入 OpenTelemetry tracing**：三家 provider 都不受我们控制、无法埋点，网关侧即使启用 OTel 也只能产生一个入口 span，拼不出跨 provider 的完整调用链；而 `request_id` + 结构化日志已经能回答“这次请求去了哪、花了多久、谁返回了什么”。引入 tracing 还要额外部署 collector、定义采样策略，与“只代理一跳”的拓扑不匹配，因此这里只保证 header 贯穿与日志可检索，不启用 `opentelemetry` 插件。
+
+### 供应商质量监控（provider-quality）
+
+`provider-quality` 是一个主动探活服务（`provider-quality/exporter.py`，仅用 Python 标准库），按固定间隔直接调用三家 provider，把“是否可用、延迟、HTTP 状态、响应是否合法、以太坊块高”转成 Prometheus 指标。它和网关指标的定位不同：`apisix_*` 只反映经过网关的流量，没流量时看不出 provider 是否退化；`provider_probe_*` 在没有业务请求时也能持续判断 provider 质量。
+
+| provider | 探测请求 | 认证 |
+| --- | --- | --- |
+| Zerion | `GET https://api.zerion.io/v1/chains` | `Authorization: Basic base64(<key>:)` |
+| CoinGecko | `GET https://api.coingecko.com/api/v3/ping` | 可选 `x-cg-demo-api-key`（`/ping` 是公开接口） |
+| Alchemy | `POST /v2/<key>`，`eth_getBlockByNumber ["latest", false]` | Key 在 URL 路径里 |
+
+指标（Prometheus job = `provider-quality`）：
+
+| 指标 | 说明 |
+| --- | --- |
+| `provider_probe_success{provider,probe}` | 最近一次探测是否成功（1/0） |
+| `provider_probe_duration_seconds{provider,probe}` | 最近一次探测耗时（秒） |
+| `provider_probe_latency_seconds_bucket{le}` | 探测耗时直方图，用于 P50/P95 |
+| `provider_probe_http_status{provider,probe}` | 最近一次 HTTP 状态码（0 = 没拿到响应） |
+| `provider_probe_json_valid{provider,probe}` | 响应体是否可解析（1/0） |
+| `provider_probe_requests_total{provider,probe}` | 累计探测次数 |
+| `provider_probe_errors_total{provider,probe,reason}` | 按原因分类的失败次数：`missing_api_key`、`timeout`、`auth_error`、`rate_limited`、`http_4xx`、`http_5xx`、`invalid_json`、`json_rpc_error`、`missing_field`、`dns_error`、`tls_error`、`connect_error` 等 |
+| `provider_probe_last_success_timestamp_seconds` | 最近一次成功探测时间，用于判断探活是否停摆 |
+| `ethereum_block_height{network}` | Alchemy 返回的最新块高 |
+| `ethereum_block_timestamp_seconds{network}` | 最新块的出块时间 |
+| `ethereum_block_age_seconds{network}` | 最新块距离现在的秒数 |
+| `ethereum_block_height_last_change_timestamp_seconds{network}` | 块高最近一次增长的时间 |
+
+块高相关指标是判断“链或数据源是否停滞”的关键：块高不涨、块年龄持续变大，说明 Alchemy 返回的是旧块，或探测失败后指标沿用了最后一次成功值。未配置 `ALCHEMY_API_KEY`（或从未探测成功）时，`ethereum_block_*` 序列不会出现在 Prometheus 里，对应面板为空；配置 Key 并成功探测一次后自动出现。
+
+常用 PromQL：
+
+```promql
+# 15 分钟成功率
+avg_over_time(provider_probe_success{job="provider-quality"}[15m])
+
+# P95 探测延迟
+histogram_quantile(0.95, sum by (le, provider)
+  (rate(provider_probe_latency_seconds_bucket{job="provider-quality"}[15m])))
+
+# 失败原因
+sum by (provider, reason) (increase(provider_probe_errors_total{job="provider-quality"}[15m]))
+
+# 块高超过 60 秒没有增长
+time() - ethereum_block_height_last_change_timestamp_seconds{job="provider-quality"} > 60
+
+# 探活是否还在跑（超过 60 秒没有成功）
+time() - provider_probe_last_success_timestamp_seconds{job="provider-quality"} > 60
+```
+
+Grafana 会自动加载第二个 Dashboard “Provider Quality”（10 个面板：成功率、Key 配置、延迟 P50/P95、HTTP 状态、失败原因、响应合法性、块高、块年龄、探活新鲜度、成功率趋势），地址 http://localhost:3000/d/provider-quality。
+
+配置项（写在 `.env` 或 compose 环境变量）：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `PROBE_INTERVAL_SECONDS` | 30 | 探测间隔 |
+| `PROBE_TIMEOUT_SECONDS` | 8 | 单次探测超时 |
+| `ZERION_API_KEY` / `COINGECKO_API_KEY` / `ALCHEMY_API_KEY` | 空 | 与网关共用；为空时对应 provider 记 `missing_api_key`，`provider_api_key_configured` 为 0 |
+| `ALCHEMY_NETWORK` | mainnet | 块高指标的 `network` label |
+
+调试：`curl -s http://localhost:9402/metrics`，或 `docker compose logs provider-quality`。
+
+为什么没有直接用现成 exporter：blackbox_exporter 只能做 GET 探活（可用性、延迟、状态码），而 Alchemy 需要 POST JSON-RPC 并解析 `result.number` / `result.timestamp` 的 hex；json_exporter 能把 JSON 转成指标，但 hex 转整数和“最近一次成功/失败原因”仍要额外脚本。一个标准库小 exporter 同时覆盖 HTTP 与 JSON-RPC、统一打 provider 标签、直接产出块高，比拼多个 exporter 更省事。如果只需要 HTTP 可用性，blackbox_exporter 仍然是更轻的选择。
+
+注意：主动探活会消耗 provider 配额（默认每 30 秒 3 个请求），生产按配额调整间隔；探测发生在 exporter 容器所在的网络出口，不能完全代表网关到 provider 的链路，后者仍看 `apisix_http_*` 与访问日志。
+
 ## 测试
 
 测试不需要真实 API Key：mock upstream 会回显收到的路径和 header。`.env` 里只要有非空值即可，用 `test-*` 也可以。
@@ -176,6 +300,11 @@ grafana/
   dashboards/                 Dashboard JSON
   provisioning/               数据源与 Dashboard 自动加载
 prometheus/prometheus.yml     scrape 配置
+loki/loki-config.yml          Loki 存储/保留策略
+alloy/config.alloy            Alloy 采集与解析管道
+provider-quality/
+  exporter.py                 主动探活三家 provider，输出质量指标
+  Dockerfile
 tests/
   smoke.sh                    功能与稳定性冒烟
   load.sh                     ApacheBench 压测
@@ -183,7 +312,7 @@ tests/
 reports/
   smoke-test.txt              最近一次功能测试原始输出
   load-test.txt               最近一次压测原始输出
-Dockerfile / docker-compose.yml
+Dockerfile / docker-compose.yml / .env.example
 ```
 
 ## 配置
@@ -202,6 +331,8 @@ docker compose up -d --force-recreate apisix-init
 | `COINGECKO_API_KEY` | CoinGecko Demo Key，默认 header `x-cg-demo-api-key` |
 | `ALCHEMY_API_KEY` | Alchemy Key，拼进 `/v2/<key>` 路径 |
 | `ADMIN_KEY` | `apisix-init` 调 Admin API 用，默认与 `config.yaml` 中的 demo key 一致 |
+| `PROBE_INTERVAL_SECONDS` | provider-quality 探测间隔，默认 30 |
+| `PROBE_TIMEOUT_SECONDS` | provider-quality 单次探测超时，默认 8 |
 
 CoinGecko Pro 版本：把 `apisix/init/services/coingecko-*.json` 里的 `coingecko_header` 改成 `x-cg-pro-api-key`，并把 upstream host 改成 `pro-api.coingecko.com`。
 
