@@ -349,7 +349,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 | --- | --- |
 | `etcd` | APISIX 配置中心 |
 | `redis` | 分布式限流计数 |
-| `apisix` | 网关，暴露 9080/9180/9091 |
+| `apisix` | 网关，容器暴露 9080/9180/9091；线上入口 `https://apisix-sg.starbugs.net`（前置 nginx 终止 TLS，HTTP 301 到 HTTPS） |
 | `apisix-init` | 一次性配置加载 |
 | `prometheus` | 指标采集 |
 | `grafana` | Dashboard |
@@ -364,7 +364,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 ### 9.3 生产清单
 
 - **Admin API**：compose 为了 demo 暴露 `9180` 且 `allow_admin: 0.0.0.0/0`；生产必须只允许运维网段/内网，并换掉 `onekey-admin-key-change-me`。
-- **TLS**：在网关前放 LB/Ingress 终止 TLS，或给 APISIX 配 SSL 证书；provider 侧当前已用 HTTPS（`scheme: https`）。
+- **TLS**：线上已在前置 nginx（`apisix-sg.starbugs.net`）终止 TLS，HTTP 自动 301 到 HTTPS；容器内 APISIX 仍只监听 9080，不对公网直接暴露。provider 侧当前已用 HTTPS（`scheme: https`）。
 - **密钥**：环境变量适合 demo；生产用 KMS/Vault/secret manager，至少在部署系统里做注入，不要把 `.env` 提交。Key 轮换需要重建/重启容器（`os.getenv` 在 worker 启动时读取）。如果要求不重启轮换，可改为从 APISIX secret provider 或外部配置中心读取。
 - **多节点**：APISIX 无状态，可水平扩容；共享 etcd/Redis/Prometheus。注意 `api-breaker` 的熔断状态是单节点的，需要全局熔断时另做设计。
 - **日志**：`file-logger` 写本地文件，生产必须配采集和 rotation，或改用 remote logger。

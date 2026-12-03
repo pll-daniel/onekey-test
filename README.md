@@ -57,12 +57,15 @@ docker compose logs -f apisix-init     # 等待输出 "gateway configuration loa
 
 | 地址 | 用途 |
 | --- | --- |
-| `http://127.0.0.1:9080` | 网关入口 |
+| `https://apisix-sg.starbugs.net` | **线上网关入口**（HTTPS；HTTP 自动 301，根路径 404 属正常） |
+| `http://127.0.0.1:9080` | 本地 compose 网关入口 |
 | `http://127.0.0.1:9180` | APISIX Admin API（demo 用，生产必须限制） |
 | `http://127.0.0.1:9091/apisix/prometheus/metrics` | Prometheus 指标 |
 | `http://127.0.0.1:9402/metrics` | provider-quality 探活指标（调试用） |
 | `http://127.0.0.1:9090` | Prometheus UI |
 | `http://127.0.0.1:3000` | Grafana，已自动加载 “OneKey API Gateway” Dashboard |
+
+线上实例（`apisix-sg.starbugs.net`）只暴露网关；下文调用示例统一使用线上地址，本地调试时替换为 `http://127.0.0.1:9080`。`9180`/`9090`/`3000` 等管理面地址仅用于本地 compose，不要直接暴露到公网。
 
 修改 `.env` 后需要重建 APISIX 容器才能让 worker 读到新环境变量：
 
@@ -83,15 +86,17 @@ docker compose up -d --force-recreate apisix
 先定义网关地址和调用方标识（`x-onekey-client-id` 可选，但带上便于按调用方限流和排查）：
 
 ```bash
-GW=http://127.0.0.1:9080
+GW=https://apisix-sg.starbugs.net     # 本地 compose 调试改为 http://127.0.0.1:9080
 CID='x-onekey-client-id: demo'
 ```
 
 **Zerion**：验证 Basic Auth 注入和前缀剥离
 
 ```bash
-# 成功时 200 + 链列表 JSON，上游实际收到 /v1/chains
-curl -i -H "$CID" "$GW/zerion/v1/chains"
+# 成功时 200 + 链列表 JSON，上游实际收到 /v1/chains/
+# 注意带尾斜杠：Zerion 对 /v1/chains 返回 301 Location: /v1/chains/，
+# 而 Location 是上游绝对路径，客户端跟随后会丢掉 /zerion 前缀
+curl -i -H "$CID" "$GW/zerion/v1/chains/"
 
 # 业务接口
 curl -s -H "$CID" "$GW/zerion/v1/wallets" | jq .
@@ -215,7 +220,7 @@ label 只放低基数字段（`provider`、`route`、`method`、`status`、`clie
    ```bash
    curl -i -H 'x-onekey-request-id: trace-demo-123' \
         -H 'x-onekey-client-id: demo' \
-        'http://127.0.0.1:9080/zerion/v1/wallets?limit=1'
+        'https://apisix-sg.starbugs.net/zerion/v1/chains/'
    ```
 2. 在 Grafana Explore（数据源 Loki）或 LogQL API 查询：
    ```logql

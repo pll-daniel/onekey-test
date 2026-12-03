@@ -5,7 +5,8 @@
 - APISIX 日志配置：`apisix/init/services/*.json`（`request-id`、`file-logger`）
 - 采集与解析：`alloy/config.alloy`
 - 存储与保留：`loki/loki-config.yml`
-- 查询入口：Grafana（http://localhost:3000）或 Loki API（http://localhost:3100）
+- 线上网关入口：`https://apisix-sg.starbugs.net`（HTTP 自动 301 到 HTTPS）
+- 查询入口（本地 compose）：Grafana（http://localhost:3000）或 Loki API（http://localhost:3100）
 
 > 这不是 OpenTelemetry 那种跨服务 span 链路。上游是第三方 provider，无法埋点，因此一次请求在网关上只产生**一行 JSON 日志**，用 `request_id` 把客户端、网关、上游三跳关联起来。
 
@@ -133,7 +134,7 @@ curl -s -H 'x-onekey-client-id: demo' \
      -H 'x-onekey-request-id: lifecycle-demo-1796282459' \
      -H 'Content-Type: application/json' \
      -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' \
-     http://127.0.0.1:9080/alchemy/
+     https://apisix-sg.starbugs.net/alchemy/   # 本地 compose 改为 http://127.0.0.1:9080/alchemy/
 ```
 
 响应头：
@@ -333,7 +334,7 @@ sum by (provider) (
 # 1. 发请求并拿到 request id
 curl -i -H 'x-onekey-request-id: trace-demo-123' \
      -H 'x-onekey-client-id: demo' \
-     'http://127.0.0.1:9080/zerion/v1/wallets?limit=1'
+     'https://apisix-sg.starbugs.net/zerion/v1/chains/'
 
 # 2. 原始日志
 docker compose exec apisix grep 'trace-demo-123' /var/log/apisix/access.log

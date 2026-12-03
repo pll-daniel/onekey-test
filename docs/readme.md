@@ -2,6 +2,8 @@
 
 仓库根目录保留 [README.md](../README.md)（项目入口、快速开始、接口与常用命令）；设计与专题文档统一放在本目录。
 
+线上网关入口：`https://apisix-sg.starbugs.net`（HTTP 自动 301 到 HTTPS）。
+
 | 文档 | 内容 |
 | --- | --- |
 | [design.md](design.md) | 总体设计：路由、认证、限流、熔断、监控、日志、稳定性与生产化取舍 |

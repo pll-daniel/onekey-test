@@ -4,6 +4,8 @@
 
 两层测试都跑在 mock upstream（`tests/mock/`）上，不依赖真实供应商：mock 会回显收到的路径和 header，`/fail` 固定返回 500，因此结果可重复、不消耗 provider 配额。
 
+> 本文的脚本和命令默认针对**本地 compose**（`http://127.0.0.1:9080`），会改写 upstream 指向 mock，不要对线上实例执行 `apply.sh`、`smoke.sh` 或 `load.sh`。线上（`https://apisix-sg.starbugs.net`）只适合手工发单个只读请求验证，例如 `/alchemy/` 的 `eth_blockNumber`。
+
 ## 1. 前置条件
 
 ```bash
