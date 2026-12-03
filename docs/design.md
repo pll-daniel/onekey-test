@@ -115,7 +115,7 @@ APISIX 的 `proxy-rewrite` 能设置静态 header，但有两件事做不到：
 1. `Authorization` 需要 `Basic base64(key + ":")`，这是运行时计算，不是静态字符串。
 2. APISIX 的 secret 引用（`$secret://` / `$env://`）要求**整个字段值**以引用开头，不能写成 `"Basic $env://ZERION_KEY"`；Alchemy 的 Key 又要拼在路径中间，同样无法用 `proxy-rewrite.regex_uri` 直接引用环境变量。
 
-因此 `onekey-auth` 做三件 provider 特有的事：读环境变量、计算/注入凭据、改写 `ctx.var.uri` 和 `ctx.var.upstream_uri`。其余全部交给现成插件。
+因此 `onekey-auth` 做三件 provider 特有的事：读环境变量、计算/注入凭据、改写 `ctx.var.uri` 和 `ctx.var.upstream_uri`。其余全部交给现成插件。具体实现、Key 管理与失败语义见 [auth.md](auth.md)。
 
 ## 4. 路由与 upstream 设计
 
@@ -261,10 +261,10 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 - **聚合分析**：JSON 字段可直接导入 Loki / Elasticsearch / ClickHouse，按 `provider`、`status`、`upstream_status` 分组。
 - **错误类型**：当前按 HTTP 状态码区分（502 连接/协议错误、504 超时、503 熔断/凭据缺失、429 限流）。没有把错误类型做成独立字段，因为 APISIX 的 `api-breaker` / upstream 不会把“连接失败/超时/DNS”写进 `upstream_status`；如需更细粒度，可在 `onekey-auth` 或自定义 log 阶段补充 `ctx.var.upstream_connect_failure` 等变量。这是有意识的取舍，避免为了一个字段引入额外插件。
 
-具体追踪流程：
+具体追踪流程（实现与查询细节见 [logging.md](logging.md)）：
 
 1. **拿到 id**：调用方传 `x-onekey-request-id`（便于和自己的日志串联），或从响应头读回；`request-id` 插件保证“有则沿用、无则生成”，并写 `$apisix_request_id`。
-2. **查网关日志**：Grafana Explore 或 LogQL API 执行 `{job="apisix"} | json | request_id="<id>"`。`request_id` 是 structured metadata，不是 label，必须 `| json` 后才能过滤；一行日志即可给出 `ts`、`provider`、`route`、`status`、`upstream_status`、`upstream_addr`、`request_time_s`、`upstream_time_s`、`bytes_sent`。
+2. **查网关日志**：Grafana Explore 或 LogQL API 执行 `{job="apisix"} | json | request_id="<id>"`。`request_id` 是 structured metadata，不是 label，不能写 `{request_id="..."}`；可以直接用 `{job="apisix"} | request_id="<id>"`（structured metadata 过滤），也可以 `| json` 后过滤，行过滤 `{job="apisix"} |= "<id>"` 始终可用。一行日志即可给出 `ts`、`provider`、`route`、`status`、`upstream_status`、`upstream_addr`、`request_time_s`、`upstream_time_s`、`bytes_sent`。
 3. **判断责任方**：`upstream_status` 为空且 `status=503` 看响应体 `error`（`provider_unavailable` 熔断 / `credential_missing` 缺 Key）；`502/504` 看 `upstream_addr` 是否连不上或超时；`status` 与 `upstream_status` 同为 5xx 则是 provider 侧错误；`request_time_s - upstream_time_s` 是网关自身开销。
 4. **横向聚合**：按 `client_id`、`provider`、`status` 做 `count_over_time`，把“单请求追踪”扩展到“谁在制造错误、错误集中在哪个 provider/时间段”。
 5. **边界**：`x-onekey-request-id` 默认透传到 provider（proxy-rewrite 只删 connection 类 header），但 provider 不保证回传；因此它只能把“网关这一跳”与调用方串起来，跨 provider 的完整链路不承诺可追，除非 provider 侧也记录该 header。

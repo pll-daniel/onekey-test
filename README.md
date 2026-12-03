@@ -2,15 +2,15 @@
 
 面向第三方 API 的代理网关：统一入口、集中管理凭据、限流、熔断、健康检查、可观测性和结构化日志。
 
-实现基于 **Apache APISIX 3.21**（底层就是 OpenResty + Lua）。路由、限流、熔断、健康检查、指标、日志等能力使用 APISIX 经过生产验证的插件；只有 provider 特有的凭据注入/路径改写由一个约 60 行的自研 Lua 插件 `onekey-auth` 完成。完整设计取舍见 [DESIGN.md](DESIGN.md)。
+实现基于 **Apache APISIX 3.21**（底层就是 OpenResty + Lua）。路由、限流、熔断、健康检查、指标、日志等能力使用 APISIX 经过生产验证的插件；只有 provider 特有的凭据注入/路径改写由一个约 60 行的自研 Lua 插件 `onekey-auth` 完成。完整设计取舍见 [docs/design.md](docs/design.md)。
 
 ## 特性
 
 - **三个 provider 统一入口**：`/zerion/*`、`/coingecko/*`、`/alchemy/*`
-- **凭据不落配置**：API Key 只从容器环境变量读取，运行时不写入路由 JSON、日志
+- **凭据不落配置**：API Key 只从容器环境变量读取，运行时不写入路由 JSON、日志（实现见 [docs/auth.md](docs/auth.md)）
 - **全方法支持**：读接口与写接口拆路由，写请求不自动重试，避免重复提交
 - **稳定性**：超时、幂等重试、熔断、多维度限流、连接数限制、主被动健康检查
-- **可观测性**：Prometheus 指标 + 两套 Grafana Dashboard（12 面板网关 + 10 面板 provider 质量）+ 单行 JSON 访问日志
+- **可观测性**：Prometheus 指标 + 两套 Grafana Dashboard（12 面板网关 + 11 面板 provider 质量）+ 单行 JSON 访问日志（追踪方式见 [docs/logging.md](docs/logging.md)）
 - **热更新**：etcd + Admin API，运行期改路由/插件无需 reload
 - **可测试**：自带 mock upstream，不需要真实 API Key 就能跑完整功能测试
 
@@ -78,26 +78,71 @@ docker compose up -d --force-recreate apisix
 | `/coingecko/*` | `https://api.coingecko.com` | `x-cg-demo-api-key` | 去掉 `/coingecko`，加 `/api/v3` |
 | `/alchemy/*` | `https://eth-mainnet.g.alchemy.com` | URL 中的 `/v2/<key>` | 去掉 `/alchemy`，拼 `/v2/<key>` |
 
+### 用 curl 快速测试
+
+先定义网关地址和调用方标识（`x-onekey-client-id` 可选，但带上便于按调用方限流和排查）：
+
 ```bash
-# Zerion
-curl -H 'x-onekey-client-id: demo' \
-     http://127.0.0.1:9080/zerion/v1/wallets
-
-# CoinGecko
-curl -H 'x-onekey-client-id: demo' \
-     http://127.0.0.1:9080/coingecko/ping
-
-# Alchemy（JSON-RPC）
-curl -X POST -H 'Content-Type: application/json' \
-     -H 'x-onekey-client-id: demo' \
-     -d '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' \
-     http://127.0.0.1:9080/alchemy/
+GW=http://127.0.0.1:9080
+CID='x-onekey-client-id: demo'
 ```
 
+**Zerion**：验证 Basic Auth 注入和前缀剥离
+
+```bash
+# 成功时 200 + 链列表 JSON，上游实际收到 /v1/chains
+curl -i -H "$CID" "$GW/zerion/v1/chains"
+
+# 业务接口
+curl -s -H "$CID" "$GW/zerion/v1/wallets" | jq .
+```
+
+**CoinGecko**：`/coingecko/*` 会被改写成上游 `/api/v3/*`
+
+```bash
+# 连通性，成功返回 {"gecko_says":"(V3) To the Moon!"}
+curl -i -H "$CID" "$GW/coingecko/ping"
+
+# 比特币价格（读路由带 proxy-cache，重复请求可能命中缓存）
+curl -s -H "$CID" \
+  "$GW/coingecko/simple/price?ids=bitcoin&vs_currencies=usd" \
+  | jq -r '.bitcoin.usd'
+```
+
+**Alchemy**：JSON-RPC，客户端不传 Key
+
+```bash
+# 块高（十六进制）
+curl -s -H "$CID" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
+  "$GW/alchemy/" | jq -r '.result'
+
+# 块高转十进制
+curl -s -H "$CID" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' \
+  "$GW/alchemy/" | jq -r '.result' | xargs printf '%d\n'
+
+# 块高 + 出块时间（exporter 用的也是这个请求）
+curl -s -H "$CID" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"eth_getBlockByNumber","params":["latest",false]}' \
+  "$GW/alchemy/" | jq -r '.result | "\(.number) \(.timestamp)"'
+```
+
+**结果怎么读**
+
+| 现象 | 含义 |
+| --- | --- |
+| `200` + 响应头 `x-onekey-request-id` | 链路正常，可用该 ID 关联访问日志 |
+| `401/403` + JSON | provider Key 无效或过期 |
+| `429` + `rate_limited` | 触发限流（额度见下表） |
+| `503` + `provider_unavailable`、`x-onekey-degraded: true` | `api-breaker` 熔断打开，看 `Retry-After` |
+| `504` + openresty HTML | 网关连不上上游（出口不通/超时），不是 Key 问题 |
+| `404` + `Route Not Found` | 公共路径前缀写错（路由未匹配），检查上面的前缀变换规则 |
+
 - 所有常见 HTTP 方法都支持：GET/HEAD 走读路由，POST/PUT/PATCH/DELETE/OPTIONS 走写路由；Alchemy 不限定方法。
-- `x-onekey-client-id` 可选，用于把限流维度细分到调用方；不传则只按 IP 限流。
-- 网关一定会在响应里返回 `x-onekey-request-id`；客户端自带同名 header 会被保留。
+- 网关一定会在响应里返回 `x-onekey-request-id`；客户端自带同名 header 会被保留（可用来串联自己的调用链）。
 - 客户端请求中的 `Host`、`Connection`、`Proxy-Connection`、`Keep-Alive` 不会转发给 provider，其他 header 原样保留。
+- 想定位某次请求，用响应头里的 ID 查日志：`docker compose exec apisix grep '<request-id>' /var/log/apisix/access.log`。
 
 ## 限流与稳定性
 
@@ -268,6 +313,8 @@ Grafana 会自动加载第二个 Dashboard “Provider Quality”（11 个面板
 
 测试不需要真实 API Key：mock upstream 会回显收到的路径和 header。`.env` 里只要有非空值即可，用 `test-*` 也可以。
 
+压测、限流、熔断的手动复现步骤、参数表和结果解读见 [docs/testing.md](docs/testing.md)。
+
 ```bash
 # 1. 启动网关（如果还没启动）
 docker compose up -d --build
@@ -319,6 +366,12 @@ tests/
 reports/
   smoke-test.txt              最近一次功能测试原始输出
   load-test.txt               最近一次压测原始输出
+docs/
+  README.md                   文档索引
+  design.md                   总体设计
+  auth.md                     认证注入实现
+  logging.md                  日志与请求追踪
+  testing.md                  测试与压测指南（限流/熔断手动复现）
 Dockerfile / docker-compose.yml / .env.example
 ```
 
@@ -368,4 +421,4 @@ CoinGecko Pro 版本：把 `apisix/init/services/coingecko-*.json` 里的 `coing
 - 限流 Redis、etcd、Prometheus 做持久化/高可用；
 - Grafana 关闭匿名 Admin，接入统一认证。
 
-更完整的架构、监控、日志、稳定性与生产化说明见 [DESIGN.md](DESIGN.md)。
+更完整的架构、监控、日志、稳定性与生产化说明见 [docs/design.md](docs/design.md)；文档总览见 [docs/readme.md](docs/readme.md)。

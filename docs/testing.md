@@ -1,0 +1,259 @@
+# 测试与压测指南
+
+本文说明当前仓库的测试方式：**功能/稳定性冒烟**（`tests/smoke.sh`）和**吞吐压测**（`tests/load.sh`），以及限流、熔断、降级等稳定性能力如何验证。
+
+两层测试都跑在 mock upstream（`tests/mock/`）上，不依赖真实供应商：mock 会回显收到的路径和 header，`/fail` 固定返回 500，因此结果可重复、不消耗 provider 配额。
+
+## 1. 前置条件
+
+```bash
+# 1) 启动网关（如果还没启动）
+docker compose up -d --build
+
+# 2) 确认 .env 存在（mock 不校验 Key，test-* 也可以）
+cp .env.example .env   # 若还没有 .env
+
+# 3) 把 upstream 指向 mock
+tests/mock/apply.sh
+```
+
+`tests/mock/apply.sh` 会把 mock 容器加入**主 compose 项目**的网络，并通过 Admin API 把所有 upstream 的 `nodes` 改成 `mock:8080`。项目名默认取 `onekey-test`，如果主栈是用别的名字启动的：
+
+```bash
+COMPOSE_PROJECT_NAME=<主栈项目名> tests/mock/apply.sh
+```
+
+测试结束后恢复真实 upstream：
+
+```bash
+tests/mock/restore.sh
+```
+
+> 注意：真实 Zerion / CoinGecko 在当前本机网络下会返回 504，而 `api-breaker` 把 504 算作失败。直接用真实 upstream 做稳定性测试会误触发熔断，所以冒烟、压测、限流和熔断测试都应先切到 mock。
+
+## 2. 功能与稳定性冒烟：`tests/smoke.sh`
+
+覆盖 42 项检查：
+
+- 凭据注入与路径改写：Zerion Basic Auth、CoinGecko header、Alchemy URL 路径、公共前缀剥离、query 保留；
+- 请求头处理：`Connection` / `Proxy-Connection` / `Keep-Alive` 不转发，未知 header 透传，`x-onekey-request-id` 透传与回填；
+- 方法透传：GET/POST/PUT/PATCH/DELETE/OPTIONS；
+- 路由与 request id：未知前缀 404、响应头存在；
+- 熔断：同一 host+uri 连续 5 次失败后第 6 次返回 503；
+- 分布式限流：同一 client id 第 61 次请求开始 429；
+- 可观测性：Prometheus 暴露状态码、延迟直方图、活跃连接、upstream 健康。
+
+运行：
+
+```bash
+tests/smoke.sh
+```
+
+最近一次结果：**42 passed, 0 failed**（`reports/smoke-test.txt`）。
+
+> 冒烟脚本故意把限流测试放在最后，因为它会消耗 per-IP 的 120/min 配额。短时间内重复运行可能提前看到 429，等 60 秒窗口过去再跑。
+
+### 2.1 冒烟里的熔断测试
+
+`api-breaker` 按 **host + uri** 记账，所以脚本每次用新的失败路径：
+
+```text
+/zerion/fail/smoke-<pid>-<时间戳>
+```
+
+连续请求 6 次：前 5 次 mock 返回 500，第 6 次熔断打开，返回 503 + `provider_unavailable`。
+
+手动复现：
+
+```bash
+GW=http://127.0.0.1:9080
+P="/fail/manual-$(date +%s)"
+for i in $(seq 1 6); do
+  curl -s -o /tmp/breaker.json -D /tmp/breaker.h \
+    -w "$i -> %{http_code}\n" "$GW/zerion$P"
+done
+cat /tmp/breaker.json
+grep -iE 'retry-after|x-onekey-degraded' /tmp/breaker.h
+```
+
+预期：前 5 行 `500`，第 6 行 `503`，body 为 `provider_unavailable`，响应头带 `Retry-After` 和 `x-onekey-degraded: true`。
+
+### 2.2 冒烟里的限流测试
+
+脚本用每次唯一的 `x-onekey-client-id` 连发 65 次 `GET /zerion/v1/wallets`，预期 60 次通过、第 61 次开始 429；报告会记录首次 429 的位置。
+
+手动复现：
+
+```bash
+GW=http://127.0.0.1:9080
+CID="manual-$(date +%s)"
+for i in $(seq 1 65); do
+  curl -s -o /dev/null -w '%{http_code}\n' \
+    -H "x-onekey-client-id: $CID" "$GW/zerion/v1/wallets"
+done | sort | uniq -c
+# 预期：60 个 200、5 个 429
+
+curl -s -D - -o /dev/null -H "x-onekey-client-id: $CID" \
+  "$GW/zerion/v1/wallets" | grep -i 'x-ratelimit'
+```
+
+429 的 body 是：
+
+```json
+{"error":{"code":"rate_limited","provider":"zerion"}}
+```
+
+响应头包含 `X-RateLimit-Limit`、`X-RateLimit-Remaining`、`X-RateLimit-Reset`（service 里 `show_limit_quota_header: true`）。
+
+## 3. 限流配置与验证
+
+### 3.1 当前阈值
+
+| service | `limit-count` 规则（60s 固定窗口） | `limit-conn` |
+| --- | --- | --- |
+| zerion-read / zerion-write | 60/min（`$remote_addr + client_id`）；120/min（`$remote_addr`） | 30/IP（burst 10）；节点 100（burst 20） |
+| alchemy | 60/min（client_id+IP）；120/min（IP） | 30/IP（burst 10）；节点 100（burst 20） |
+| coingecko-read | 80/min（`$server_addr`）；30/min（IP） | 20/IP（burst 10）；节点 100（burst 20） |
+| coingecko-write | 15/min（`$server_addr`）；10/min（IP） | 20/IP（burst 10）；节点 100（burst 20） |
+
+要点：
+
+- 计数在 Redis（`policy=redis`），多节点共享，重启 APISIX 不清零；
+- `allow_degradation: true`：Redis 不可用时限流放行（可用性优先）；
+- CoinGecko 的第一条规则用的是 `$server_addr`，约等于“每个网关节点每分钟总配额”，不是按 client id；
+- `limit-conn` 超限同样返回 429，但 body 是 `too_many_connections`，可据此与 `rate_limited` 区分。
+
+### 3.2 Redis 降级验证
+
+```bash
+docker compose stop redis
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H 'x-onekey-client-id: redis-down' \
+  http://127.0.0.1:9080/zerion/v1/wallets
+docker compose start redis
+```
+
+Redis 停止期间请求应继续放行（不是 429/503），APISIX 错误日志里可以看到限流插件连接 Redis 失败的告警。
+
+### 3.3 连接数限流（可选）
+
+`limit-conn` 的验证需要把 `limit-count` 先调高，否则 429 会被限流先触发。可以临时复用 `tests/load.sh` 的提额逻辑，然后：
+
+```bash
+ab -k -n 1000 -c 50 -H 'x-onekey-client-id: conn-test' \
+  http://127.0.0.1:9080/zerion/v1/wallets
+```
+
+当并发连接超过 `conn + burst`（Zerion 为 30+10）时，应出现 429，body 为 `too_many_connections`。mock 响应很快，连接存活时间短，这个测试不如压测稳定；需要更明显的并发堆积时，可以给 mock 加延迟或换一个慢上游。
+
+### 3.4 分布式语义说明
+
+当前只有单个 APISIX 节点，测试验证的是 **Redis 计数这条代码路径**，不是多节点等价性。多节点部署时计数天然共享，但 `api-breaker` 的熔断状态是**单节点 `ngx.shared` 字典**，不跨节点——需要全局熔断时要另做设计（见 `design.md` 7.1）。
+
+## 4. 熔断配置与验证
+
+### 4.1 参数
+
+| provider | 失败阈值 | 熔断响应 | 最长熔断 | 恢复条件 |
+| --- | --- | --- | --- | --- |
+| zerion | 5 次 500/502/503/504 | 503 + `Retry-After: 60` | 60s | 连续 3 次 200/201/204 |
+| alchemy | 5 次 5xx | 503 + `Retry-After: 60` | 60s | 连续 3 次 2xx |
+| coingecko | 5 次 5xx | 503 + `Retry-After: 120` | 120s | 连续 3 次 2xx |
+
+### 4.2 验证“打开”
+
+按 2.1 的 6 次请求即可。熔断打开期间，同一 host+uri 的请求直接返回 503，不再打到上游：
+
+```bash
+curl -s -D - -H "x-onekey-client-id: breaker-check" "$GW/zerion$P" | head -20
+```
+
+应看到 `Retry-After` 与 `x-onekey-degraded: true`，body 中 `error.code` 为 `provider_unavailable`。
+
+### 4.3 验证“恢复”
+
+恢复需要**同一个 host+uri 连续 3 次成功**。当前 mock 的 `/fail` 永远返回 500，所以冒烟只验证到“打开”。要验证恢复，需要让该 URI 先失败后成功，例如给 mock 增加一个可切换状态码的 location，改完后 reload：
+
+```bash
+docker compose -p onekey-test -f tests/mock/docker-compose.mock.yml \
+  exec mock nginx -s reload
+```
+
+然后：
+
+1. 先发 5 次失败，确认第 6 次 503；
+2. 等 `Retry-After` 到期；
+3. 让同一 URI 返回 200，连续发 3 次成功；
+4. 再请求一次，应恢复为 200。
+
+## 5. 压测：`tests/load.sh`
+
+### 5.1 脚本流程
+
+1. 从 Admin API 读取 `zerion-read` 的 service 定义；
+2. 临时把 `limit-count` 的 count 和 `limit-conn` 的 conn/burst 调成 `10,000,000`，避免 60/min 把绝大多数请求变成 429；
+3. `ab -k -n 5000 -c 50` 打 `http://127.0.0.1:9080/zerion/v1/wallets`（mock 上游、keep-alive、访问日志开启）；
+4. 把原始 service 定义 PUT 回去，原始输出写入 `reports/load-test.txt`。
+
+可调参数：
+
+```bash
+REQUESTS=5000 CONCURRENCY=50 OUT=reports/load-test.txt tests/load.sh
+```
+
+依赖系统里有 `ab`（ApacheBench）：macOS 可用 `brew install httpd`，Debian/Ubuntu 可用 `apt install apache2-utils`。
+
+### 5.2 最近一次结果
+
+| 指标 | 值 |
+| --- | --- |
+| 请求 / 并发 | 5000 / 50 |
+| 总耗时 | 0.238s |
+| 吞吐 | 21,047 req/s |
+| 平均延迟 | 2.376 ms |
+| P50 / P95 / P99 | 2 ms / 5 ms / 10 ms |
+| 失败请求 | 0 |
+| Keep-Alive | 5000 |
+
+结果文件：`reports/load-test.txt`（2026-12-02，本机 12 核）。
+
+### 5.3 如何解读
+
+这个数字**只代表网关转发 + 插件链路 + access log 的开销**：
+
+- mock 在本机回环，没有真实 provider 的 RTT、DNS、TLS、配额和限流；
+- 单 APISIX 节点，无负载均衡和多节点一致性开销；
+- 日志与 Prometheus 均开启，结果偏保守；
+- `ab` 本身是单进程压测工具，极高并发时可能先成为瓶颈。
+
+因此它适合做**横向对比**（改插件、开/关日志、调 keep-alive 前后的变化），不能直接当作生产容量。
+
+## 6. 常见状态码与排查
+
+| 现象 | 含义 | 排查 |
+| --- | --- | --- |
+| `429` + `rate_limited` | 触发 `limit-count` | 看 `X-RateLimit-*`，等待窗口重置或调大 service 配额 |
+| `429` + `too_many_connections` | 触发 `limit-conn` | 降低并发，或检查是否有慢上游导致连接堆积 |
+| `503` + `provider_unavailable` + `x-onekey-degraded: true` | `api-breaker` 熔断打开 | 看 `Retry-After`，确认上游健康后再等待恢复 |
+| `503` + `credential_missing` | provider Key 未配置 | 检查 `.env` 和容器环境变量 |
+| `504` | 上游超时/不可达 | 检查网络出口、`upstream_addr`、超时配置；504 会计入熔断失败 |
+| `404` + `Route Not Found` | 公共前缀不匹配 | 检查 route 的 `uri` 前缀 |
+
+压测/冒烟期间可以配合日志定位：
+
+```bash
+docker compose exec apisix grep '<request-id>' /var/log/apisix/access.log
+```
+
+## 7. 相关文件
+
+```text
+tests/smoke.sh                 功能与稳定性冒烟（42 项）
+tests/load.sh                  ApacheBench 压测（临时提额 + 自动恢复）
+tests/mock/apply.sh            启动 mock 并切换 upstream
+tests/mock/restore.sh          恢复真实 upstream
+tests/mock/docker-compose.mock.yml  mock 容器（nginx:1.27-alpine）
+tests/mock/nginx.conf          mock 回显与 /fail 500
+reports/smoke-test.txt         最近一次冒烟原始输出
+reports/load-test.txt          最近一次压测原始输出
+```

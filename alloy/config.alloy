@@ -7,9 +7,10 @@
 //     -> loki.write.local                 推送至 http://loki:3100
 //
 // 日志字段见 apisix/init/services/*.json 里的 file-logger.log_format，
-// 以及 DESIGN.md「6.1 结构化日志」。
+// 以及 docs/design.md「6.1 结构化日志」、docs/logging.md。
 
-// 1. 读取日志文件。文件不存在时会持续轮询等待（不会退出）。
+// 1. 读取日志文件。APISIX 镜像预创建了空文件，Alloy 启动时文件必须已存在：
+//    文件缺失时 Alloy 只会报一次 "failed to tail file" 并跳过，不会自动重试。
 loki.source.file "apisix_access" {
   targets = [
     {"__path__" = "/var/log/apisix/access.log"},

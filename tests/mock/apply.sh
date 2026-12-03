@@ -7,9 +7,12 @@ ADMIN_KEY="${ADMIN_KEY:-onekey-admin-key-change-me}"
 
 cd "${ROOT}"
 
-# The mock runs in the same compose project so `mock` resolves on the gateway's
-# Docker network without extra --alias wiring.
-docker compose -p onekey_test -f tests/mock/docker-compose.mock.yml up -d --force-recreate
+# The mock must run in the same compose project as the gateway so `mock`
+# resolves on the gateway's Docker network without extra --alias wiring.
+# Default to the project name used by the main compose file; override with
+# COMPOSE_PROJECT_NAME if the stack was started under a different name.
+PROJECT_NAME="${COMPOSE_PROJECT_NAME:-onekey-test}"
+docker compose -p "${PROJECT_NAME}" -f tests/mock/docker-compose.mock.yml up -d --force-recreate
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "${workdir}"' EXIT
