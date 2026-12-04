@@ -358,7 +358,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 | `grafana` | Dashboard |
 | `loki` | 日志存储与查询 |
 | `alloy` | 采集 `/var/log/apisix/access.log` 与 `/var/log/apisix/error.log` 并写入 Loki |
-| `provider-quality` | 主动探活三家 provider，输出质量指标 |
+| `provider-quality` | 主动探活三家 provider，输出质量指标（默认注释关闭，手动启用） |
 
 ### 9.2 镜像
 

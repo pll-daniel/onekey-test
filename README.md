@@ -39,6 +39,7 @@ client ── 9080 ──▶ APISIX (OpenResty/Lua)
 
 另有一个独立于网关的主动探活服务 provider-quality（:9402），直接调用三家 provider，
 把可用性、延迟、HTTP 状态、响应合法性和 Ethereum 块高输出为 Prometheus 指标。
+该服务默认在 `docker-compose.yml` 中注释关闭，需要时手动取消注释。
 ```
 
 ## 快速开始
@@ -62,7 +63,7 @@ docker compose logs -f apisix-init     # 等待输出 "gateway configuration loa
 | `http://127.0.0.1:9080` | 本地 compose 网关入口 |
 | `http://127.0.0.1:9180` | APISIX Admin API（demo 用，生产必须限制） |
 | `http://127.0.0.1:9091/apisix/prometheus/metrics` | Prometheus 指标 |
-| `http://127.0.0.1:9402/metrics` | provider-quality 探活指标（调试用） |
+| `http://127.0.0.1:9402/metrics` | provider-quality 探活指标（启用该服务后可用） |
 | `http://127.0.0.1:9090` | Prometheus UI |
 | `http://127.0.0.1:3000` | Grafana，已自动加载 “OneKey API Gateway” Dashboard |
 
@@ -249,6 +250,14 @@ label 只放低基数字段（`provider`、`route`、`method`、`status`、`clie
 
 `provider-quality` 是一个主动探活服务（`provider-quality/exporter.py`，仅用 Python 标准库），按固定间隔直接调用三家 provider，把“是否可用、延迟、HTTP 状态、响应是否合法、比特币价格、以太坊块高”转成 Prometheus 指标。它和网关指标的定位不同：`apisix_*` 只反映经过网关的流量，没流量时看不出 provider 是否退化；`provider_probe_*` 在没有业务请求时也能持续判断 provider 质量。
 
+默认不在 `docker-compose.yml` 中启动，避免常驻探活持续消耗 provider 配额。需要时取消 `provider-quality` 整段注释并执行：
+
+```bash
+docker compose up -d --build provider-quality
+```
+
+Prometheus 里的 `provider-quality` job 会一直存在；服务未启用时该 target 显示为 down，Grafana 的 Provider Quality Dashboard 也没有数据，这是预期状态。
+
 | provider | 探测请求 | 认证 |
 | --- | --- | --- |
 | Zerion | `GET https://api.zerion.io/v1/chains` | `Authorization: Basic base64(<key>:)` |
@@ -312,7 +321,7 @@ Grafana 会自动加载第二个 Dashboard “Provider Quality”（11 个面板
 | `ZERION_API_KEY` / `COINGECKO_API_KEY` / `ALCHEMY_API_KEY` | 空 | 与网关共用；为空时对应 provider 记 `missing_api_key`，`provider_api_key_configured` 为 0 |
 | `ALCHEMY_NETWORK` | mainnet | 块高指标的 `network` label |
 
-调试：`curl -s http://localhost:9402/metrics`，或 `docker compose logs provider-quality`。
+启用后调试：`curl -s http://localhost:9402/metrics`，或 `docker compose logs provider-quality`。
 
 为什么没有直接用现成 exporter：blackbox_exporter 只能做 GET 探活（可用性、延迟、状态码），而 Alchemy 需要 POST JSON-RPC 并解析 `result.number` / `result.timestamp` 的 hex；json_exporter 能把 JSON 转成指标，但 hex 转整数和“最近一次成功/失败原因”仍要额外脚本。一个标准库小 exporter 同时覆盖 HTTP 与 JSON-RPC、统一打 provider 标签、直接产出块高，比拼多个 exporter 更省事。如果只需要 HTTP 可用性，blackbox_exporter 仍然是更轻的选择。
 

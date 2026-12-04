@@ -45,20 +45,22 @@ services:
     entrypoint: ["/bin/sh", "/init/init.sh"]
     restart: "no"
 
-  # 主动探活三家 provider（Zerion / CoinGecko / Alchemy），把可用性、延迟、
-  # HTTP 状态、响应合法性以及以太坊块高转成 Prometheus 指标。
-  provider-quality:
-    build: ./provider-quality
-    restart: unless-stopped
-    environment:
-      ZERION_API_KEY: ${ZERION_API_KEY:-}
-      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
-      ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
-      PROBE_INTERVAL_SECONDS: ${PROBE_INTERVAL_SECONDS:-30}
-      COINGECKO_PROBE_INTERVAL_SECONDS: ${COINGECKO_PROBE_INTERVAL_SECONDS:-300}
-      PROBE_TIMEOUT_SECONDS: ${PROBE_TIMEOUT_SECONDS:-8}
-    ports:
-      - "9402:9402"   # exporter 原始指标，调试用
+  # provider-quality exporter 默认关闭，避免常驻探活消耗 provider 配额。
+  # 需要时手工取消下面整段注释，然后执行：
+  #   docker compose up -d --build provider-quality
+  #
+  # provider-quality:
+  #   build: ./provider-quality
+  #   restart: unless-stopped
+  #   environment:
+  #     ZERION_API_KEY: ${ZERION_API_KEY:-}
+  #     COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+  #     ALCHEMY_API_KEY: ${ALCHEMY_API_KEY:-}
+  #     PROBE_INTERVAL_SECONDS: ${PROBE_INTERVAL_SECONDS:-30}
+  #     COINGECKO_PROBE_INTERVAL_SECONDS: ${COINGECKO_PROBE_INTERVAL_SECONDS:-300}
+  #     PROBE_TIMEOUT_SECONDS: ${PROBE_TIMEOUT_SECONDS:-8}
+  #   ports:
+  #     - "9402:9402"   # exporter 原始指标，调试用
 
   prometheus:
     image: prom/prometheus:v2.55.1
