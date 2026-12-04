@@ -49,41 +49,20 @@
         ]
       }
     },
-    "api-breaker": {
-      "break_response_code": 503,
-      "break_response_body": "{\"error\":{\"code\":\"provider_unavailable\",\"message\":\"circuit open after repeated upstream failures\",\"provider\":\"zerion\"}}",
-      "break_response_headers": [
-        {
-          "key": "Content-Type",
-          "value": "application/json"
-        },
-        {
-          "key": "Retry-After",
-          "value": "60"
-        },
-        {
-          "key": "x-onekey-degraded",
-          "value": "true"
-        }
-      ],
+    "onekey-breaker": {
+      "provider": "zerion",
+      "failures": 5,
+      "window_sec": 60,
+      "breaker_sec": 60,
       "max_breaker_sec": 60,
-      "unhealthy": {
-        "http_statuses": [
-          500,
-          502,
-          503,
-          504
-        ],
-        "failures": 5
-      },
-      "healthy": {
-        "http_statuses": [
-          200,
-          201,
-          204
-        ],
-        "successes": 3
-      }
+      "slow_latency": 2,
+      "unhealthy_statuses": [
+        500,
+        502,
+        503,
+        504
+      ],
+      "break_response_code": 503
     },
     "limit-conn": {
       "default_conn_delay": 0.1,

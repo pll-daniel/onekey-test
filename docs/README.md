@@ -14,6 +14,7 @@
 相关代码：
 
 - 认证插件：`../apisix/plugins/onekey-auth.lua`
+- 熔断插件：`../apisix/plugins/onekey-breaker.lua`
 - 日志配置：`../apisix/init/services/*.json`（`request-id`、`file-logger`）
 - 采集配置：`../alloy/config.alloy`
 - Loki 配置：`../loki/loki-config.yml`

@@ -44,7 +44,7 @@ service: zerion-read
   ├── onekey-auth     （priority 11999）剥前缀、注入 provider 凭据、改写上游 URI
   ├── proxy-rewrite   （priority 1008）删除 hop-by-hop header
   ├── limit-count / limit-conn
-  ├── api-breaker
+  ├── onekey-breaker （priority 1006）按 provider 统计 5xx/慢请求，打开时直接 503
   └── file-logger     请求结束后写 access.log
   ▼
 upstream: zerion-read（api.zerion.io:443，pass_host=rewrite）
@@ -289,7 +289,7 @@ bash tests/smoke.sh
 bash tests/mock/restore.sh
 ```
 
-`tests/smoke.sh` 的 42 项检查覆盖：
+`tests/smoke.sh` 的 43 项检查覆盖：
 
 - Zerion `Authorization: Basic ...`；
 - CoinGecko `x-cg-demo-api-key`，且另一个环境 header 被清除；

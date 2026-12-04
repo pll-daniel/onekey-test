@@ -387,7 +387,7 @@
     {
       "id": 7,
       "title": "Circuit-broken (503) / sec by provider",
-      "description": "503 responses by provider, including api-breaker open circuits and credential errors.",
+      "description": "503 responses by provider, including onekey-breaker open circuits and credential errors.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",

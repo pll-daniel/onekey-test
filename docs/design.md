@@ -35,7 +35,7 @@
 | 以太坊块高监控 | Alchemy `eth_getBlockByNumber` 解析块高与时间戳，输出块高/块年龄/停滞信号 | 同上 |
 | API Key 脱敏 | 日志不记录认证 header；`data-mask` 对 authorization/query 做纵深防御 | `file-logger` + `data-mask` |
 | 大 Body 防膨胀 | 不记录请求/响应 Body；插件默认也有 `max_*_body_bytes` 截断能力 | `file-logger` |
-| 熔断 | `api-breaker`，5 次 5xx 后打开，指数退避，返回 503 + `Retry-After` + `x-onekey-degraded` | services |
+| 熔断 | `onekey-breaker`，按 provider 聚合 5 次失败/慢请求后打开，指数退避，返回 503 + `Retry-After` + `x-onekey-degraded` | services |
 | 多维度限流 | 每个 service 两条 `limit-count` 规则：`$remote_addr $http_x_onekey_client_id` + `$remote_addr`；另有 `limit-conn` 连接数限制 | services |
 | 分布式限流 | `limit-count.policy=redis`，计数在 Redis 中共享 | services、redis |
 | 超时 | upstream `timeout.connect/send/read` | upstreams |
@@ -60,7 +60,7 @@
                          │    ├─ proxy-rewrite      header 黑名单        │
                          │    ├─ limit-conn         连接数              │
                          │    ├─ limit-count (Redis) 多维度限流          │
-                         │    ├─ api-breaker        熔断                │
+                         │    ├─ onekey-breaker    provider 级熔断      │
                          │    ├─ proxy-cache        读缓存              │
                          │    ├─ prometheus         指标                │
                          │    └─ file-logger        JSON 日志           │
@@ -94,7 +94,7 @@
    - 设置 `Authorization: Basic base64(<key>:)`；
    - 去掉 `/zerion` 前缀，把 `/v1/wallets` 写入 `ctx.var.uri`、`ctx.var.upstream_uri`，并调用 `ngx.req.set_uri`。
 4. **proxy-rewrite（priority 1008）**：删除 hop-by-hop header。它会根据 `ctx.var.uri` 重算 `upstream_uri`，因为第 3 步已经同步改了 `ctx.var.uri`，重写后的路径不会被覆盖（这是实现时踩过的坑，见 7.1）。
-5. **limit-conn / limit-count / api-breaker（access 阶段）**：连接数、Redis 计数、熔断依次判断；超限返回 429，熔断返回 503。
+5. **onekey-breaker / limit-conn / limit-count（access 阶段）**：先判断熔断（priority 1006），再判断连接数和 Redis 计数；熔断打开时直接 503，不再消耗限流配额。
 6. **转发**：APISIX 用 upstream 的 HTTPS 配置连接 provider；`pass_host=rewrite` + `upstream_host` 保证 SNI/Host 正确。
 7. **响应**：`prometheus` 记录状态码/延迟，`file-logger` 写一行 JSON；客户端收到响应和 `x-onekey-request-id`。
 
@@ -259,7 +259,7 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 - **单请求全生命周期**：`request_id` 从入口到响应始终存在，客户端可自带，APISIX 也会在响应头返回；拿 request_id 可在日志里检索整条链路。
 - **错误定位**：`status` 是客户端看到的状态；`upstream_status` / `upstream_addr` / `upstream_time_s` 用来区分“provider 返回 5xx”与“网关连不上/超时”；`request_time_s` 与 `upstream_time_s` 的差值反映网关自身开销。
 - **聚合分析**：JSON 字段可直接导入 Loki / Elasticsearch / ClickHouse，按 `provider`、`status`、`upstream_status` 分组。
-- **错误类型**：当前按 HTTP 状态码区分（502 连接/协议错误、504 超时、503 熔断/凭据缺失、429 限流）。没有把错误类型做成独立字段，因为 APISIX 的 `api-breaker` / upstream 不会把“连接失败/超时/DNS”写进 `upstream_status`；如需更细粒度，可在 `onekey-auth` 或自定义 log 阶段补充 `ctx.var.upstream_connect_failure` 等变量。这是有意识的取舍，避免为了一个字段引入额外插件。
+- **错误类型**：当前按 HTTP 状态码区分（502 连接/协议错误、504 超时、503 熔断/凭据缺失、429 限流）。没有把错误类型做成独立字段，因为 APISIX 的 upstream 变量不会把“连接失败/超时/DNS”写进 `upstream_status`；如需更细粒度，可在 `onekey-auth` 或自定义 log 阶段补充 `ctx.var.upstream_connect_failure` 等变量。这是有意识的取舍，避免为了一个字段引入额外插件。
 
 具体追踪流程（实现与查询细节见 [logging.md](logging.md)）：
 
@@ -287,19 +287,22 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 
 ### 7.1 熔断
 
-`api-breaker` 按 **host + uri** 统计失败（源码里 key 是 `healthy-<host><uri>`），因此每个接口独立熔断，避免一个接口拖垮整个 provider。
+内置 `api-breaker` 按 **host + uri** 统计失败（key 是 `healthy-<host><uri>`）。Zerion 的钱包地址在路径里，每个地址都是独立 URI：provider 整体变慢时，失败会被拆成很多份 1～2 次的小计数，永远到不了阈值；慢但最终返回 200 的请求也完全不计入。因此改为自研插件 `apisix/plugins/onekey-breaker.lua`，按 **provider** 聚合状态。
 
-- 触发：5 次 500/502/503/504；
-- 恢复：3 次 200/201/204；
-- 打开期间直接返回 `503`，body：
+- 计数键只有 provider（`zerion` / `coingecko` / `alchemy`），同 provider 的读、写路由共享一个熔断器；不同 provider 互不影响。
+- 失败判定：HTTP `>=500`（含 500/502/503/504），或状态码在 `unhealthy_statuses` 中，或 `upstream_response_time > slow_latency`（默认 2s，慢 200 也算失败）。
+- 只有真正打到上游的请求才计数：`onekey-breaker` 用 `ctx.var.upstream_addr` 过滤本地响应，APISIX 自己产生的 429、缺少 Key 的 503、熔断自身的 503、cache 命中都不计入。
+- 触发：`window_sec`（60s）内累计 `failures`（5）次失败即打开；窗口外的旧失败自动过期。
+- 打开期间直接返回 `503`，不再打到上游，body：
 
 ```json
 {"error":{"code":"provider_unavailable","message":"circuit open after repeated upstream failures","provider":"zerion"}}
 ```
 
-响应头带 `Retry-After` 和 `x-onekey-degraded: true`，调用方可以据此退避或切备用源。
-- 熔断时长按指数退避增长，上限 `max_breaker_sec`（Zerion/Alchemy 60s，CoinGecko 120s）。
-- 状态存在 APISIX 单节点的 `ngx.shared` 字典中，**不跨节点共享**。多节点部署时每个节点独立熔断，这是 APISIX 插件的已知限制；如需全局限流/熔断，需要自研 Redis 熔断插件或依赖外部 service mesh。
+响应头带 `Retry-After`（当前熔断剩余秒数）和 `x-onekey-degraded: true`，调用方可以据此退避或切备用源。
+- 恢复：`breaker_sec` 到期后进入 half-open，只放 **一个** 探针请求；探针成功即关闭熔断，失败则重新打开并把熔断时长翻倍。
+- 熔断时长从 `breaker_sec` 开始按连续打开次数翻倍，上限 `max_breaker_sec`。仓库默认配置里两者相等（Zerion/Alchemy 60s、CoinGecko 120s），所以表现为固定时长；把 `max_breaker_sec` 调大即可启用指数退避。
+- 状态存在 APISIX 单节点的共享字典 `onekey-breaker`（`nginx_config.http.custom_lua_shared_dict`），**不跨节点共享**。多节点部署时每个节点独立熔断；如需全局熔断，需要把状态放到 Redis 或依赖外部 service mesh。
 
 ### 7.2 限流
 
@@ -323,7 +326,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 
 ### 7.4 健康检查与摘除
 
-见 4.3。节点不健康时，roundrobin 会跳过该节点；只有一个节点时请求会快速失败，由 `api-breaker` 转成 503，而不是让客户端一直等超时。
+见 4.3。节点不健康时，roundrobin 会跳过该节点；只有一个节点时请求会快速失败，由 `onekey-breaker`/upstream health check 转成 503，而不是让客户端一直等超时。
 
 ### 7.5 优雅降级
 
@@ -359,14 +362,14 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 
 ### 9.2 镜像
 
-`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做四件事：覆盖 `config.yaml`、放入 `onekey-auth.lua`、创建 `/var/log/apisix` 并预置空 `access.log` / `error.log`、授权给 `apisix` 用户。预置日志文件是为了让 Docker 在初始化 named volume 时把它复制进去：`access.log` 用静态 tail，启动时必须存在；`error.log` 另用 `local.file_match` 每 10s 重扫，已有 volume 里没有该文件时，等 nginx 创建后也能自动开始采集。没有重新编译 OpenResty，构建快、可复现。
+`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做这几件事：覆盖 `config.yaml`、放入 `onekey-auth.lua` 和 `onekey-breaker.lua`、创建 `/var/log/apisix` 并预置空 `access.log` / `error.log`、授权给 `apisix` 用户。预置日志文件是为了让 Docker 在初始化 named volume 时把它复制进去：`access.log` 用静态 tail，启动时必须存在；`error.log` 另用 `local.file_match` 每 10s 重扫，已有 volume 里没有该文件时，等 nginx 创建后也能自动开始采集。没有重新编译 OpenResty，构建快、可复现。
 
 ### 9.3 生产清单
 
 - **Admin API**：compose 为了 demo 暴露 `9180` 且 `allow_admin: 0.0.0.0/0`；生产必须只允许运维网段/内网，并换掉 `onekey-admin-key-change-me`。
 - **TLS**：线上已在前置 nginx（`apisix-sg.starbugs.net`）终止 TLS，HTTP 自动 301 到 HTTPS；容器内 APISIX 仍只监听 9080，不对公网直接暴露。provider 侧当前已用 HTTPS（`scheme: https`）。
 - **密钥**：环境变量适合 demo；生产用 KMS/Vault/secret manager，至少在部署系统里做注入，不要把 `.env` 提交。Key 轮换需要重建/重启容器（`os.getenv` 在 worker 启动时读取）。如果要求不重启轮换，可改为从 APISIX secret provider 或外部配置中心读取。
-- **多节点**：APISIX 无状态，可水平扩容；共享 etcd/Redis/Prometheus。注意 `api-breaker` 的熔断状态是单节点的，需要全局熔断时另做设计。
+- **多节点**：APISIX 无状态，可水平扩容；共享 etcd/Redis/Prometheus。注意 `onekey-breaker` 的熔断状态是单节点的，需要全局熔断时另做设计。
 - **日志**：`file-logger` 写本地文件，生产必须配采集和 rotation，或改用 remote logger。
 - **资源**：给 APISIX 配 CPU/内存 limit；`worker_processes` 默认 auto，按核数调整；Redis 配持久化/HA。
 - **监控**：Prometheus 加 retention 和远程存储；Grafana 关匿名 Admin，接入统一认证。
@@ -376,7 +379,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 
 ### 10.1 功能测试
 
-`tests/smoke.sh` 共 42 项，覆盖：
+`tests/smoke.sh` 共 43 项，覆盖：
 
 - 三个 provider 的凭据注入、前缀剥离、query 保留；
 - 客户端 `x-onekey-request-id` 透传、响应头返回；
@@ -384,7 +387,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 - GET/POST/PUT/PATCH/DELETE/OPTIONS 全方法透传；
 - 未知前缀 404；
 - 分布式限流：同一 client id 第 61 个请求 429；
-- 熔断：同一 host+uri 连续 5 个 500 后第 6 个 503，body 为 `provider_unavailable`；
+- 熔断：同一 provider 下 5 个不同 URI 的 500 后，第 6 个请求 503，body 为 `provider_unavailable`；
 - Prometheus 暴露 status/latency/connections/upstream health 指标。
 
 测试使用 `tests/mock/` 的 nginx 回显 upstream，不依赖真实 Key。运行方式见 README。
@@ -408,7 +411,7 @@ Time per request:       2.376 ms (mean)
 
 ## 11. 已知限制与后续工作
 
-1. **熔断状态不跨节点**：APISIX `api-breaker` 用本地共享字典；多节点需要 Redis/外部熔断。
+1. **熔断状态不跨节点**：`onekey-breaker` 用本地共享字典；多节点需要 Redis/外部熔断。
 2. **stale-cache 降级未实现**：当前只有熔断 503；可选 `onekey-degrade` 插件。
 3. **Body 转换未启用**：`body-transformer` 需要为每个接口写模板；当前需求没有明确的字段映射，强行开启会增加维护成本。需要时在 service 上按接口配置 `request.template` / `response.template`。
 4. **Key 轮换需重启**：环境变量在 worker 启动时读取；生产可接 secret provider 做运行时刷新。
@@ -423,5 +426,5 @@ Time per request:       2.376 ms (mean)
 1. **`ngx.req.set_uri` 不够**：APISIX 上游请求行读取 `ctx.var.upstream_uri`，而 service 上的 `proxy-rewrite` 在 rewrite 阶段会用缓存的 `ctx.var.uri` 重算并覆盖。只调用 `ngx.req.set_uri` 时，mock 仍收到原路径 `/zerion/v1/wallets`。修复：`onekey-auth` 同时写 `ctx.var.uri` 和 `ctx.var.upstream_uri`，再调用 `ngx.req.set_uri`。
 2. **插件清单位置**：自定义插件必须放在 `config.yaml` 的顶层 `plugins:`，放到 `apisix.plugins` 不生效，Admin API 会报 `unknown plugin [onekey-auth]`。
 3. **upstream checks 必须有 active**：只配 `passive` 会被 schema 拒绝（`object matches none of the required: ["active"] or ["active","passive"]`）；每个 upstream 都补了 active 探活。
-4. **熔断状态会跨测试残留**：`api-breaker` 按 host+uri 存共享字典，反复跑 smoke 时同一 `/zerion/fail` 会一直处于打开状态；测试用每次唯一的 fail path。
-5. **限流测试会打满 per-IP 配额**：65 次限流测试要放在熔断测试之后，否则后续请求先被 429。
+4. **熔断状态会跨测试残留**：`onekey-breaker` 按 provider 存共享字典，一旦打开，同 provider 的读/写路由都会 503；smoke 把限流测试放在熔断测试之前，并用不同 URI 制造失败。
+5. **限流测试会打满 per-IP 配额**：65 次限流测试会消耗 per-IP 的 120/min 配额，所以 smoke 把它放在熔断测试之前；短时间内重复运行要等 60 秒窗口。

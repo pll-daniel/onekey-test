@@ -2,7 +2,7 @@
 
 面向第三方 API 的代理网关：统一入口、集中管理凭据、限流、熔断、健康检查、可观测性和结构化日志。
 
-实现基于 **Apache APISIX 3.21**（底层就是 OpenResty + Lua）。路由、限流、熔断、健康检查、指标、日志等能力使用 APISIX 经过生产验证的插件；只有 provider 特有的凭据注入/路径改写由一个约 60 行的自研 Lua 插件 `onekey-auth` 完成。完整设计取舍见 [docs/design.md](docs/design.md)。
+实现基于 **Apache APISIX 3.21**（底层就是 OpenResty + Lua）。路由、限流、健康检查、指标、日志等能力使用 APISIX 经过生产验证的插件；provider 特有的凭据注入/路径改写由自研 Lua 插件 `onekey-auth` 完成，按 provider 聚合的熔断由自研插件 `onekey-breaker` 完成（内置 `api-breaker` 按 URI 计数，无法覆盖“同一 provider 不同钱包地址”的场景）。完整设计取舍见 [docs/design.md](docs/design.md)。
 
 ## 特性
 
@@ -24,7 +24,7 @@ client ── 9080 ──▶ APISIX (OpenResty/Lua)
                      ├─ proxy-rewrite   hop-by-hop header 过滤
                      ├─ limit-conn      并发连接限制
                      ├─ limit-count     Redis 分布式限流
-                     ├─ api-breaker     熔断
+                     ├─ onekey-breaker   provider 级熔断
                      ├─ proxy-cache     读缓存（CoinGecko）
                      ├─ prometheus      指标
                      └─ file-logger     JSON 日志
@@ -141,7 +141,7 @@ curl -s -H "$CID" -H 'Content-Type: application/json' \
 | `200` + 响应头 `x-onekey-request-id` | 链路正常，可用该 ID 关联访问日志 |
 | `401/403` + JSON | provider Key 无效或过期 |
 | `429` + `rate_limited` | 触发限流（额度见下表） |
-| `503` + `provider_unavailable`、`x-onekey-degraded: true` | `api-breaker` 熔断打开，看 `Retry-After` |
+| `503` + `provider_unavailable`、`x-onekey-degraded: true` | `onekey-breaker` 熔断打开，看 `Retry-After` |
 | `504` + openresty HTML | 网关连不上上游（出口不通/超时），不是 Key 问题 |
 | `404` + `Route Not Found` | 公共路径前缀写错（路由未匹配），检查上面的前缀变换规则 |
 
@@ -160,7 +160,7 @@ curl -s -H "$CID" -H 'Content-Type: application/json' \
 | 单 IP 并发连接 | 30 | 20 | 20 |
 
 - 限流计数存 Redis，多节点共享；Redis 不可用时按 `allow_degradation=true` 放行。
-- 同一 `host + uri` 连续 5 次 5xx 后熔断，返回 `503`、`Retry-After` 和 `x-onekey-degraded: true`；连续 3 次成功后恢复。
+- 熔断按 **provider** 统计：同一 provider 在 60s 窗口内累计 5 次失败（5xx 或上游响应超过 2s）即打开，返回 `503`、`Retry-After` 和 `x-onekey-degraded: true`；到期后放一个探针，探针成功即恢复。
 - 读请求允许 1 次重试，写请求不重试；连接/发送/读取超时分别为 3s/10s/20s。
 - 每个 upstream 都配置了主动 + 被动健康检查，不健康节点会被 roundrobin 摘除。
 
@@ -343,7 +343,7 @@ tests/mock/restore.sh
 
 当前实测结果（本机 12 核，mock upstream，日志与 Prometheus 均开启）：
 
-- `tests/smoke.sh`：**42 passed, 0 failed**
+- `tests/smoke.sh`：**43 passed, 0 failed**
 - `tests/load.sh`（5000 请求、并发 50、keep-alive）：**21,047 req/s，0 failed，P95 5 ms，P99 10 ms**
 
 压测只衡量网关转发与插件链路开销；真实 provider 的 RTT、配额和限流不包含在内。
@@ -354,6 +354,7 @@ tests/mock/restore.sh
 apisix/
   config.yaml                  APISIX 主配置（插件开关、etcd、Admin API、Prometheus）
   plugins/onekey-auth.lua      自研 Lua 插件：凭据注入 + 路径改写
+  plugins/onekey-breaker.lua   自研 Lua 插件：provider 级熔断（聚合 5xx/慢请求）
   init/
     init.sh                   用 Admin API 顺序加载配置
     upstreams/                5 个 upstream：provider × 读写拆分
@@ -425,7 +426,7 @@ CoinGecko Pro 版本：把 `apisix/init/services/coingecko-*.json` 里的 `coing
 - 限制/关闭 Admin API，替换 demo admin key；
 - 网关前终止 TLS，或给 APISIX 配置证书；
 - 用 KMS/Vault/secret manager 注入 Key，轮换后重建 worker；
-- 多节点部署时注意 `api-breaker` 状态是单节点的，全局熔断需另做设计；
+- 多节点部署时注意 `onekey-breaker` 状态是单节点的，全局熔断需另做设计；
 - 日志外送（Vector/Fluent Bit/Loki/ES）并配置 rotation；
 - 限流 Redis、etcd、Prometheus 做持久化/高可用；
 - Grafana 关闭匿名 Admin，接入统一认证。

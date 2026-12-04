@@ -105,21 +105,10 @@ check_eq "unknown prefix is 404" "${RESP_CODE}" "404"
 rid_header="$(curl -sS -D - -o /dev/null "${BASE_URL}/zerion/v1/wallets" -H 'x-onekey-client-id: smoke-rid' | tr -d '\r' | awk 'tolower($1)=="x-onekey-request-id:" {print $2}')"
 if [ -n "${rid_header}" ]; then ok "x-onekey-request-id response header"; else bad "x-onekey-request-id response header"; fi
 
-echo "=== circuit breaker (5 failures then open) ==="
-# api-breaker keys its state by host+uri, so use a fresh path per run.
-fail_path="/fail/smoke-$$-$(date +%s)"
-breaker_client="smoke-breaker-$$"
-for i in $(seq 1 6); do
-    http GET "/zerion${fail_path}" -H "x-onekey-client-id: ${breaker_client}"
-    if [ "${i}" -le 5 ]; then
-        check_eq "failure ${i} reaches upstream" "${RESP_CODE}" "500"
-    else
-        check_eq "circuit opens after 5 failures" "${RESP_CODE}" "503"
-        check_contains "degraded response body" "${RESP_BODY}" "provider_unavailable"
-    fi
-done
-
-# Run last: it consumes most of the per-IP budget (120/min).
+# Rate limit runs before the breaker: the breaker is provider-scoped, so once
+# it opens every /zerion path returns 503 and would mask the 429 checks below.
+# It consumes most of the per-IP budget (120/min), so keep it before the
+# breaker test and after all functional checks.
 echo "=== distributed rate limit (60/min per client id) ==="
 first_429=""
 rate_client="smoke-rate-limit-$$-$(date +%s)"
@@ -135,7 +124,26 @@ else
     bad "rate limit did not reject any request"
 fi
 
+echo "=== circuit breaker (provider-scoped, 5 failures then open) ==="
+# Failures are deliberately spread over different wallet-style URIs: the old
+# api-breaker keyed by host+uri and would never accumulate them; onekey-breaker
+# keys by provider and must open after 5 failures across any paths.
+breaker_client="smoke-breaker-$$-$(date +%s)"
+for i in $(seq 1 5); do
+    http GET "/zerion/fail/wallet-${i}-$$-$(date +%s%N)" \
+        -H "x-onekey-client-id: ${breaker_client}"
+    check_eq "failure ${i} reaches upstream" "${RESP_CODE}" "500"
+done
+# A different URI must now be rejected by the provider-wide breaker without
+# reaching the mock.
+http GET '/zerion/v1/wallets' -H "x-onekey-client-id: ${breaker_client}"
+check_eq "circuit opens across the provider" "${RESP_CODE}" "503"
+check_contains "degraded response body" "${RESP_BODY}" "provider_unavailable"
+check_contains "degraded response header" "$(curl -sS -D - -o /dev/null "${BASE_URL}/zerion/v1/chains" -H "x-onekey-client-id: ${breaker_client}")" "x-onekey-degraded: true"
+
 echo "=== observability ==="
+# Prometheus 导出器默认每 15s 把计数器同步到缓存，等一个完整周期。
+sleep 16
 metrics="$(curl -sS "${METRICS_URL}")"
 check_contains "Prometheus exposes request status" "${metrics}" 'apisix_http_status{'
 check_contains "Prometheus exposes latency histogram" "${metrics}" 'apisix_http_latency_bucket{'

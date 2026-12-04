@@ -1,7 +1,3 @@
-OneKey gateway smoke test
-date: 2026-12-02T14:58:09Z
-target: mock upstream, 42 checks
-
 === credential injection and path rewriting ===
   ok   zerion status
   ok   zerion method
@@ -35,20 +31,21 @@ target: mock upstream, 42 checks
 === routing and request id ===
   ok   unknown prefix is 404
   ok   x-onekey-request-id response header
-=== circuit breaker (5 failures then open) ===
+=== distributed rate limit (60/min per client id) ===
+  ok   rate limit rejects after 61 requests
+=== circuit breaker (provider-scoped, 5 failures then open) ===
   ok   failure 1 reaches upstream
   ok   failure 2 reaches upstream
   ok   failure 3 reaches upstream
   ok   failure 4 reaches upstream
   ok   failure 5 reaches upstream
-  ok   circuit opens after 5 failures
+  ok   circuit opens across the provider
   ok   degraded response body
-=== distributed rate limit (60/min per client id) ===
-  ok   rate limit rejects after 61 requests
+  ok   degraded response header
 === observability ===
   ok   Prometheus exposes request status
   ok   Prometheus exposes latency histogram
   ok   Prometheus exposes active connections
   ok   Prometheus exposes upstream health
 
-passed: 42, failed: 0
+passed: 43, failed: 0

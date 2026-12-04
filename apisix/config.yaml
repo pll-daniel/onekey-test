@@ -25,7 +25,7 @@ plugins:
   - onekey-auth
   - data-mask
   - proxy-rewrite
-  - api-breaker
+  - onekey-breaker
   - limit-conn
   - limit-count
   - prometheus
@@ -33,6 +33,12 @@ plugins:
   - file-logger
 
 nginx_config:
+  # Custom shared dictionary for the provider-scoped circuit breaker.
+  # This becomes nginx's `lua_shared_dict onekey-breaker 10m`.
+  http:
+    custom_lua_shared_dict:
+      onekey-breaker: 10m
+
   # nginx's own error log (plugin/Lua errors, upstream timeouts, health-check
   # warnings). The image defaults to `logs/error.log`, which is a symlink to
   # /dev/stderr; write it to the shared volume instead so Alloy can ship it to
