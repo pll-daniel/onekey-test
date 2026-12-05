@@ -5,8 +5,8 @@
 - APISIX 日志配置：`apisix/init/services/*.json`（`request-id`、`file-logger`）
 - 采集与解析：`alloy/config.alloy`
 - 存储与保留：`loki/loki-config.yml`
-- 线上网关入口：`https://apisix-sg.starbugs.net`（HTTP 自动 301 到 HTTPS）
-- 查询入口：线上 Grafana（https://grafana-sg.starbugs.net）；本地 compose 为 http://localhost:3000，或 Loki API http://localhost:3100
+- 线上测试环境网关入口：`https://apisix-sg.starbugs.net`（HTTP 自动 301 到 HTTPS）
+- 查询入口：线上测试环境 Grafana（https://grafana-sg.starbugs.net）；本地 compose 为 http://localhost:3000，或 Loki API http://localhost:3100
 
 > 这不是 OpenTelemetry 那种跨服务 span 链路。上游是第三方 provider，无法埋点，因此一次请求在网关上只产生**一行 JSON 日志**，用 `request_id` 把客户端、网关、上游三跳关联起来。
 
@@ -272,7 +272,7 @@ docker compose exec apisix tail -f /var/log/apisix/access.log
 
 ### 7.2 Grafana Explore
 
-1. 打开线上 https://grafana-sg.starbugs.net（本地 compose 用 http://localhost:3000）→ **Explore**；
+1. 打开线上测试环境 https://grafana-sg.starbugs.net（本地 compose 用 http://localhost:3000）→ **Explore**；
 2. 数据源选 **Loki**；
 3. 查询：
 

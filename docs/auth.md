@@ -302,7 +302,7 @@ bash tests/mock/restore.sh
 
 ### 9.4 当前环境说明
 
-- Alchemy 已用真实 Key 通过网关返回 200（线上 `https://apisix-sg.starbugs.net/alchemy/` 实测 200）；
+- Alchemy 已用真实 Key 通过网关返回 200（线上测试环境 `https://apisix-sg.starbugs.net/alchemy/` 实测 200）；
 - 这台机器到 `api.zerion.io` / `api.coingecko.com` 出网被阻断，网关返回 504，这不是认证失败；认证注入由 mock 冒烟验证；
 - `provider_api_key_configured` 三家均为 1。
 
@@ -310,5 +310,5 @@ bash tests/mock/restore.sh
 
 - **单 Key**：每个 provider 只有一套环境变量 Key，不支持按客户端/租户分配；多 Key 需要引入 consumer 映射或 key 存储。
 - **无自动轮换**：改 `.env` 后需重建 APISIX 容器；不支持运行时热更新。
-- **无客户端认证**：任何能访问网关入口（线上 `https://apisix-sg.starbugs.net`，本地 `9080`）的客户端都能使用网关注入的 provider 凭据，生产环境应加 key-auth/JWT 和配额。
+- **无客户端认证**：任何能访问网关入口（线上测试环境 `https://apisix-sg.starbugs.net`，本地 `9080`）的客户端都能使用网关注入的 provider 凭据，生产环境应加 key-auth/JWT 和配额。
 - **依赖单节点熔断状态**：与认证无关，但失败语义里 503 熔断状态在单节点 `ngx.shared`，不跨节点。
