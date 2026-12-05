@@ -217,6 +217,7 @@ rewrite_upstream_uri(ctx, target)
 | 行为 | 实现位置 |
 | --- | --- |
 | 删除 `host`、`connection`、`proxy-connection`、`keep-alive` | 各 service 的 `proxy-rewrite.remove`（如 `zerion-read.json:44-49`） |
+| CoinGecko 额外删除 `X-Forwarded-Host` | CoinGecko 两个 service 的 `proxy-rewrite.remove`；CoinGecko 的 Cloudflare 会拒绝 `Host` 与 `X-Forwarded-Host` 不一致的请求 |
 | 保留并转发客户端其他 header | APISIX 默认透传；`onekey-auth` 不批量删除 |
 | 注入 `x-onekey-provider` | `onekey-auth.lua:152` |
 | 注入/回填 `x-onekey-request-id` | `request-id` 插件 + `onekey-auth.lua:153` |

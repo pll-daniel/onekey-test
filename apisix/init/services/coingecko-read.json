@@ -46,7 +46,8 @@
           "host",
           "connection",
           "proxy-connection",
-          "keep-alive"
+          "keep-alive",
+          "X-Forwarded-Host"
         ]
       }
     },

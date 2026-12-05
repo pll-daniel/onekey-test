@@ -148,7 +148,7 @@ curl -s -H "$CID" -H 'Content-Type: application/json' \
 
 - 所有常见 HTTP 方法都支持：GET/HEAD 走读路由，POST/PUT/PATCH/DELETE/OPTIONS 走写路由；Alchemy 不限定方法。
 - 网关一定会在响应里返回 `x-onekey-request-id`；客户端自带同名 header 会被保留（可用来串联自己的调用链）。
-- 客户端请求中的 `Host`、`Connection`、`Proxy-Connection`、`Keep-Alive` 不会转发给 provider，其他 header 原样保留。
+- 客户端请求中的 `Host`、`Connection`、`Proxy-Connection`、`Keep-Alive` 不会转发给 provider；CoinGecko 还会删除 `X-Forwarded-Host`（它的边缘层会拒绝该头与 `Host` 不一致的请求），其他 header 原样保留。
 - 想定位某次请求，用响应头里的 ID 查日志：`docker compose exec apisix grep '<request-id>' /var/log/apisix/access.log`。
 
 ## 限流与稳定性

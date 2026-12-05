@@ -79,10 +79,11 @@ check_eq "Connection header is not forwarded" "$(json_get connection)" ""
 check_eq "Proxy-Connection header is not forwarded" "$(json_get proxy_connection)" ""
 check_eq "Keep-Alive header is not forwarded" "$(json_get keep_alive)" ""
 
-http GET '/coingecko/ping?x=1'
+http GET '/coingecko/ping?x=1' -H 'X-Forwarded-Host: should-not-leak'
 check_eq "coingecko status" "${RESP_CODE}" "200"
 check_eq "coingecko path prefix" "$(json_get uri)" "/api/v3/ping?x=1"
 check_eq "coingecko API key header" "$(json_get x_cg_demo_api_key)" "${COINGECKO_API_KEY}"
+check_eq "CoinGecko X-Forwarded-Host is not forwarded" "$(json_get x_forwarded_host)" ""
 
 http GET '/coingecko/ping' -H 'x-cg-pro-api-key: should-not-leak'
 check_eq "conflicting CoinGecko header is removed" "$(json_get x_cg_pro_api_key)" ""

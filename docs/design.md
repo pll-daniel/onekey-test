@@ -19,7 +19,7 @@
 | CoinGecko Header API Key | 自研插件注入 `x-cg-demo-api-key` | 同上 |
 | Alchemy Key 拼进上游路径 | 自研插件把 `/alchemy/x` 重写为 `/v2/<key>/x` | 同上 |
 | 凭据来自环境变量 | `nginx_config.envs` + `os.getenv`，配置文件中不出现 Key | `apisix/config.yaml`、插件 |
-| 过滤 `host`/`connection` 等 hop-by-hop header | `proxy-rewrite.headers.remove` 删除 `host`、`connection`、`proxy-connection`、`keep-alive` | `apisix/init/services/*.json` |
+| 过滤 hop-by-hop header 和 CoinGecko 不接受的转发头 | `proxy-rewrite.headers.remove` 删除 `host`、`connection`、`proxy-connection`、`keep-alive`；CoinGecko 额外删除 `X-Forwarded-Host` | `apisix/init/services/*.json` |
 | 保留其他请求头 | APISIX 默认透传；只做上述黑名单删除 | 默认行为 |
 | 注入 `x-onekey-request-id` | `request-id` 插件，header 名改为 `x-onekey-request-id`，客户端传入则沿用 | service 配置 |
 | 支持所有 HTTP 方法 | 读路由 `GET/HEAD`，写路由 `POST/PUT/PATCH/DELETE/OPTIONS`；Alchemy 不限定方法 | routes |
@@ -428,3 +428,4 @@ Time per request:       2.376 ms (mean)
 3. **upstream checks 必须有 active**：只配 `passive` 会被 schema 拒绝（`object matches none of the required: ["active"] or ["active","passive"]`）；每个 upstream 都补了 active 探活。
 4. **熔断状态会跨测试残留**：`onekey-breaker` 按 provider 存共享字典，一旦打开，同 provider 的读/写路由都会 503；smoke 把限流测试放在熔断测试之前，并用不同 URI 制造失败。
 5. **限流测试会打满 per-IP 配额**：65 次限流测试会消耗 per-IP 的 120/min 配额，所以 smoke 把它放在熔断测试之前；短时间内重复运行要等 60 秒窗口。
+6. **CoinGecko 403 与 `X-Forwarded-Host`**：APISIX 默认把网关侧的 `X-Forwarded-Host` 转发给上游；CoinGecko 的 Cloudflare 对 `Host` 与 `X-Forwarded-Host` 不一致的请求直接返回 403（空 HTML、带 `cf-ray`、没有业务层 `x-runtime`），而直连不带这个头时正常。修复：`coingecko-read.json` / `coingecko-write.json` 的 `proxy-rewrite.headers.remove` 删除 `X-Forwarded-Host`，并由 smoke 断言它不会到达 mock upstream。

@@ -11,6 +11,7 @@
   ok   coingecko status
   ok   coingecko path prefix
   ok   coingecko API key header
+  ok   CoinGecko X-Forwarded-Host is not forwarded
   ok   conflicting CoinGecko header is removed
   ok   alchemy status
   ok   alchemy path with key
@@ -48,4 +49,4 @@
   ok   Prometheus exposes active connections
   ok   Prometheus exposes upstream health
 
-passed: 43, failed: 0
+passed: 44, failed: 0

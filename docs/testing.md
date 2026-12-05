@@ -38,7 +38,7 @@ tests/mock/restore.sh
 覆盖 43 项检查：
 
 - 凭据注入与路径改写：Zerion Basic Auth、CoinGecko header、Alchemy URL 路径、公共前缀剥离、query 保留；
-- 请求头处理：`Connection` / `Proxy-Connection` / `Keep-Alive` 不转发，未知 header 透传，`x-onekey-request-id` 透传与回填；
+- 请求头处理：`Connection` / `Proxy-Connection` / `Keep-Alive` 不转发，CoinGecko 的 `X-Forwarded-Host` 不转发，未知 header 透传，`x-onekey-request-id` 透传与回填；
 - 方法透传：GET/POST/PUT/PATCH/DELETE/OPTIONS；
 - 路由与 request id：未知前缀 404、响应头存在；
 - 熔断：同一 provider 下 5 个不同 URI 各失败一次后，第 6 个请求返回 503；
