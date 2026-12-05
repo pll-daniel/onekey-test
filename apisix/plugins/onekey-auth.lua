@@ -90,6 +90,18 @@ function _M.check_schema(conf)
 end
 
 
+-- Provider 是请求级状态。这里必须把 ctx 作为 getter 参数传入，不能闭包捕获
+-- 某个请求的 ctx：register_var 的 getter 是全局的，闭包捕获会让后一个请求
+-- 覆盖前一个请求的 provider，日志在并发下就会归错 provider。
+local function get_onekey_provider(ctx)
+    return ctx.onekey_provider
+end
+
+
+core.ctx.register_var("onekey_provider", get_onekey_provider,
+                      {no_cacheable = true})
+
+
 -- 去掉 URI 开头的公共前缀，返回剩余路径（保留后面的 /v1/... 部分）。
 -- 例如：/zerion/v1/chains -> /v1/chains。
 --
@@ -140,12 +152,8 @@ function _M.rewrite(conf, ctx)
 
     -- 先标记 provider，再执行可能失败的操作：即使后面因为缺 Key 返回 503，
     -- file-logger 的 log_format 仍能通过 $onekey_provider 记录是哪个 provider。
-    -- register_var 把该值暴露成 nginx 变量；no_cacheable 表示每个请求重新求值，
-    -- 因为这是请求级状态，不能跨请求缓存。
+    -- getter 已在模块加载时注册，读取的是当前请求自己的 ctx。
     ctx.onekey_provider = provider
-    core.ctx.register_var("onekey_provider", function()
-        return ctx.onekey_provider
-    end, {no_cacheable = true})
 
     -- 把 provider 和 request id 透传给上游，方便上游日志与网关日志对齐。
     -- request_id 只是“客户端可自带、网关可回填”的关联 ID，不是安全凭据。

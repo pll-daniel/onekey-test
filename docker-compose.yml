@@ -20,9 +20,18 @@ services:
   apisix:
     build: .
     restart: unless-stopped
+    # nginx's stderr stream can still contain the Alchemy key in upstream URLs.
+    # Do not persist container stdout/stderr; access/error logs go to the
+    # file-logger volume and Alloy syslog respectively.
+    logging:
+      driver: "none"
     depends_on:
       - etcd
       - redis
+      - alloy
+    # Drop the old plaintext error.log left in an existing named volume before
+    # nginx starts. New nginx versions no longer create it (error_log -> syslog).
+    command: ["sh", "-c", "rm -f /var/log/apisix/error.log; exec /docker-entrypoint.sh docker-start"]
     environment:
       ZERION_API_KEY: ${ZERION_API_KEY:-}
       COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
@@ -103,7 +112,6 @@ services:
       - "12345:12345"   # Alloy UI
     depends_on:
       - loki
-      - apisix
 
   grafana:
     image: grafana/grafana:11.3.0

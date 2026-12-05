@@ -9,12 +9,11 @@ COPY apisix/plugins/onekey-breaker.lua /usr/local/apisix/apisix/plugins/onekey-b
 
 # The official image runs as the unprivileged `apisix` user. file-logger needs
 # its own writable directory (access.log is a symlink to stdout).
-# Pre-create both log files so they exist when Docker first populates the named
-# volume. Alloy tails access.log with a static target and does not retry missing
-# files; error.log is discovered by local.file_match, which also covers existing
-# volumes where nginx creates it later.
+# Pre-create access.log so it exists when Docker first populates the named
+# volume; Alloy tails it with a static target and does not retry missing files.
+# nginx error_log now goes to Alloy via syslog, so no error.log is created.
 RUN mkdir -p /var/log/apisix \
-    && touch /var/log/apisix/access.log /var/log/apisix/error.log \
+    && touch /var/log/apisix/access.log \
     && chown -R apisix:0 /var/log/apisix \
     && chmod 775 /var/log/apisix
 

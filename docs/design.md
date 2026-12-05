@@ -271,7 +271,7 @@ Grafana 通过 provisioning 自动加载 `grafana/dashboards/onekey-gateway.json
 
 ### 6.3 脱敏与体积
 
-- 日志格式不包含 `Authorization`、`x-cg-*` 等认证 header；`data-mask` 仍然配置为纵深防御：对 `authorization`、`x-cg-demo-api-key`、`x-cg-pro-api-key` 和 query 参数 `api_key` 做 `replace ***`。nginx error log 会记录完整上游 URL，Alloy 的 `stage.replace` 在入库前把 Alchemy 的 `/v2/<key>` 换成 `/v2/***`。
+- 日志格式不包含 `Authorization`、`x-cg-*` 等认证 header；`data-mask` 仍然配置为纵深防御：对 `authorization`、`x-cg-demo-api-key`、`x-cg-pro-api-key` 和 query 参数 `api_key` 做 `replace ***`。nginx error log 会带完整上游 URL，因此它通过 syslog 直接发给 Alloy、本地不落盘；Alloy 的 `stage.replace` 在入库前把 Alchemy 的 `/v2/<key>` 换成 `/v2/***`。nginx 默认 access log 关闭，APISIX 容器的 Docker stdout/stderr 不持久化，避免明文 Key 出现在其它本地日志里。
 - 不记录请求/响应 Body（`include_req_body=false`、`include_resp_body=false`），避免大 Body 膨胀；APISIX 的 `file-logger` 本身也支持 `max_req_body_bytes` / `max_resp_body_bytes`，需要排查 5xx 时可只对错误请求开启并设置上限。
 - Alchemy 的 Key 在**上游路径**中，日志记录的是客户端原始 `$request_uri`（不含 Key），不会泄露；`upstream_addr` 只有地址，不含路径。
 
@@ -357,12 +357,12 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 | `prometheus` | 指标采集 |
 | `grafana` | Dashboard |
 | `loki` | 日志存储与查询 |
-| `alloy` | 采集 `/var/log/apisix/access.log` 与 `/var/log/apisix/error.log` 并写入 Loki |
+| `alloy` | 采集 `/var/log/apisix/access.log`，并接收 nginx error syslog（UDP :1514），脱敏后写入 Loki |
 | `provider-quality` | 主动探活三家 provider，输出质量指标（默认注释关闭，手动启用） |
 
 ### 9.2 镜像
 
-`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做这几件事：覆盖 `config.yaml`、放入 `onekey-auth.lua` 和 `onekey-breaker.lua`、创建 `/var/log/apisix` 并预置空 `access.log` / `error.log`、授权给 `apisix` 用户。预置日志文件是为了让 Docker 在初始化 named volume 时把它复制进去：`access.log` 用静态 tail，启动时必须存在；`error.log` 另用 `local.file_match` 每 10s 重扫，已有 volume 里没有该文件时，等 nginx 创建后也能自动开始采集。没有重新编译 OpenResty，构建快、可复现。
+`Dockerfile` 基于 `apache/apisix:3.21.0-debian`，只做这几件事：覆盖 `config.yaml`、放入 `onekey-auth.lua` 和 `onekey-breaker.lua`、创建 `/var/log/apisix` 并预置空 `access.log`、授权给 `apisix` 用户。预置 `access.log` 是为了让 Docker 在初始化 named volume 时把它复制进去，Alloy 用静态 tail；nginx error log 已改为 syslog 发给 Alloy，不再创建本地 `error.log`。没有重新编译 OpenResty，构建快、可复现。
 
 ### 9.3 生产清单
 
