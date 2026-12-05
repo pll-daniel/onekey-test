@@ -36,14 +36,19 @@ nginx_config:
   # Custom shared dictionary for the provider-scoped circuit breaker.
   # This becomes nginx's `lua_shared_dict onekey-breaker 10m`.
   http:
+    # The structured file-logger access log is the only access log we keep.
+    # nginx's default access_log writes the expanded upstream URL (which
+    # contains the Alchemy key) to stdout, so disable it.
+    enable_access_log: false
     custom_lua_shared_dict:
       onekey-breaker: 10m
 
   # nginx's own error log (plugin/Lua errors, upstream timeouts, health-check
   # warnings). The image defaults to `logs/error.log`, which is a symlink to
-  # /dev/stderr; write it to the shared volume instead so Alloy can ship it to
-  # Loki together with the structured access log.
-  error_log: /var/log/apisix/error.log
+  # /dev/stderr. Writing a local file would leave the Alchemy Key in plaintext
+  # in the upstream URL before Alloy can redact it, so send syslog directly to
+  # Alloy instead. Alloy redacts the `/v2/<key>` segment before shipping to Loki.
+  error_log: "syslog:server=alloy:1514,tag=apisix"
   error_log_level: error
 
   # nginx only exposes declared environment variables to worker processes.
