@@ -204,6 +204,8 @@ docker compose restart apisix
 3. `ab -k -n 5000 -c 50` 打 `http://127.0.0.1:9080/zerion/v1/wallets`（mock 上游、keep-alive、访问日志开启）；
 4. 把原始 service 定义 PUT 回去，原始输出写入 `reports/load-test.txt`。
 
+恢复挂在 `EXIT` trap 上，不是 `ab` 之后的普通语句：`ab` 失败、`set -e` 命中、Ctrl-C / SIGTERM 都会触发恢复。脚本在提额**之前**就把原始定义落盘到 `reports/zerion-read.service-backup.json`，恢复时先 GET 当前定义、只把 `limit-count` / `limit-conn` 两个插件换回原值再 PUT，因此压测期间对 upstream / 其他插件的修改不会被覆盖。恢复请求的 HTTP 状态会被显式检查：失败时保留备份文件并打印手工恢复命令（`SIGKILL`、Admin API 不可达等 trap 跑不了或 PUT 失败的情况靠它兜底）。
+
 可调参数：
 
 ```bash
@@ -308,7 +310,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "$GW/not-a-provider/x"
 
 ```text
 tests/smoke.sh                 功能与稳定性冒烟（43 项）
-tests/load.sh                  ApacheBench 压测（临时提额 + 自动恢复）
+tests/load.sh                  ApacheBench 压测（临时提额，EXIT trap 自动恢复）
 tests/mock/apply.sh            启动 mock 并切换 upstream
 tests/mock/restore.sh          恢复真实 upstream
 tests/mock/docker-compose.mock.yml  mock 容器（nginx:1.27-alpine）

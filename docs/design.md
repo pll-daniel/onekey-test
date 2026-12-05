@@ -394,7 +394,7 @@ demo 用本地文件 + Loki/Alloy：`file-logger` 写 `apisix_logs` volume，Gra
 
 ### 10.2 压测
 
-`tests/load.sh` 会临时把 `zerion-read` 的限流阈值调高（否则 60/min 会把绝大多数请求变成 429），用 `ab -k` 打 5000 请求、并发 50，结束后恢复原 service 定义。
+`tests/load.sh` 会临时把 `zerion-read` 的限流阈值调高（否则 60/min 会把绝大多数请求变成 429），用 `ab -k` 打 5000 请求、并发 50，结束后把 `limit-count` / `limit-conn` 恢复原值。恢复挂在 `EXIT` trap 上，压测中途失败或被中断也会回滚。
 
 本机结果（12 核 macOS + Docker Desktop，APISIX 单容器，mock upstream 同机）：
 
